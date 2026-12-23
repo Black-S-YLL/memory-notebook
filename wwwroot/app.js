@@ -153,19 +153,22 @@
       }
     });
   }
-  function request(method, payload) {
+  function request(method, payload, timeoutMs) {
     return new Promise(function (resolve, reject) {
       if (!hasBridge()) {
         reject(new Error('没有连接到记忆本桌面程序。'));
         return;
       }
       var id = 'r' + (++requestSeq) + '-' + Date.now();
-      var timer = setTimeout(function () {
-        if (pendingRequests.has(id)) {
-          pendingRequests.delete(id);
-          reject(new Error('操作等待超时了，请稍后重试。'));
-        }
-      }, 95000);
+      var timer = null;
+      if (timeoutMs !== 0) {
+        timer = setTimeout(function () {
+          if (pendingRequests.has(id)) {
+            pendingRequests.delete(id);
+            reject(new Error('操作等待超时了，请稍后重试。'));
+          }
+        }, timeoutMs || 95000);
+      }
       pendingRequests.set(id, { resolve: resolve, reject: reject, timer: timer });
       try {
         window.chrome.webview.postMessage(JSON.stringify({ v: 1, id: id, method: method, payload: payload || {} }));
@@ -452,13 +455,13 @@
     var data = state.data;
     if (!data) {
       el.libraryPath.textContent = state.fatal ? '未连接' : '正在读取…';
-      el.libraryPill.title = state.fatal ? String(state.fatal) : '记忆库位置';
+      el.libraryPill.title = state.fatal ? '切换记忆库（当前问题：' + state.fatal + '）' : '切换记忆库';
       el.healthDot.className = 'health-dot' + (state.fatal ? ' bad' : '');
       el.writeBtn.disabled = true;
       el.searchInput.disabled = true;
     } else {
       el.libraryPath.textContent = data.root || '记忆库';
-      el.libraryPill.title = '记忆库位置：' + (data.root || '') + '（点击查看体检结果）';
+      el.libraryPill.title = '切换记忆库（当前位置：' + (data.root || '') + '）';
       var ok = data.health && data.health.ok;
       el.healthDot.className = 'health-dot' + (ok ? '' : ' warn');
       el.writeBtn.disabled = false;
@@ -643,8 +646,9 @@
     if (state.fatal) {
       el.mainContent.innerHTML = '<div class="fatal-state"><div class="fatal-badge">' + icon('alert') + '</div><h2>没能打开记忆库</h2>' +
         '<div class="fatal-msg">' + escapeHtml(state.fatal) + '</div>' +
-        '<p class="fatal-hint">记忆本默认读取「文档」目录下的 <code>MemoryVault</code>。如果记忆库在别处，请设置环境变量 <code>MEMORY_NOTEBOOK_ROOT</code>，指向包含 <code>memory/</code> 和 <code>scripts/mem.py</code> 的目录，然后重新打开记忆本再试。</p>' +
-        '<button type="button" class="btn btn-primary" data-action="retry-boot">' + icon('refresh') + '再试一次</button></div>';
+        '<p class="fatal-hint">请选择一个记忆库文件夹：里面要同时有 <code>memory/</code> 和 <code>scripts/mem.py</code>。选好后记忆本会记住位置，下次直接打开它。也可以在启动前设置环境变量 <code>MEMORY_NOTEBOOK_ROOT</code>。</p>' +
+        '<div class="fatal-actions"><button type="button" class="btn btn-primary" data-action="choose-root">' + icon('folder') + '选择记忆库文件夹</button>' +
+        '<button type="button" class="btn btn-secondary" data-action="retry-boot">' + icon('refresh') + '再试一次</button></div></div>';
       return;
     }
     if (!state.data) {
@@ -947,9 +951,10 @@
     dismissToasts();
     var root = document.getElementById('toast-root');
     var node = document.createElement('div');
-    node.className = 'toast' + (options.type === 'error' ? ' error' : '');
+    var tone = (options.type === 'error' || options.type === 'warning') ? options.type : '';
+    node.className = 'toast' + (tone ? ' ' + tone : '');
     node.setAttribute('role', 'status');
-    node.innerHTML = '<span class="toast-icon">' + icon(options.type === 'error' ? 'alert' : 'check') + '</span><span class="toast-text">' + escapeHtml(message) + '</span>';
+    node.innerHTML = '<span class="toast-icon">' + icon(tone ? 'alert' : 'check') + '</span><span class="toast-text">' + escapeHtml(message) + '</span>';
     if (options.action && typeof options.action.onClick === 'function') {
       var act = document.createElement('button');
       act.type = 'button'; act.className = 'toast-action'; act.textContent = options.action.label;
@@ -1062,6 +1067,43 @@
   function removeLayer(layer) { if (layer && layer.parentNode) layer.parentNode.removeChild(layer); }
 
   /* ------------------------------ health / library info ------------------------------ */
+  function chooseRoot() {
+    if (!el.libraryPill || el.libraryPill.disabled) return;
+    if (!hasBridge()) { showToast('这个界面需要在“记忆本”桌面程序中打开。', { type: 'error' }); return; }
+    dismissToasts();
+    el.libraryPill.disabled = true;
+    request('root:choose', {}, 0).then(function (res) {
+      if (!res || res.cancelled) return;
+      if (!res.state) throw new Error('切换后没有收到新的记忆库内容。');
+      applyState(res.state);
+      state.view = { kind: 'all' };
+      state.search = '';
+      state.selectedDoc = null;
+      state.selectedInbox = null;
+      el.searchInput.value = '';
+      updateSearchUI();
+      renderAll();
+      el.mainScroll.scrollTop = 0;
+      if (res.state.rootPinnedByEnv) {
+        showToast('已切换记忆库。注意：环境变量 MEMORY_NOTEBOOK_ROOT 仍优先，下次启动会回到环境变量指定的位置。', { type: 'warning', duration: 9000 });
+      } else {
+        showToast('已切换记忆库，下次启动会继续使用这个位置。');
+      }
+    }).catch(function (err) {
+      var message = (err && err.message) ? err.message : '选择记忆库失败，请稍后重试。';
+      var note = state.data
+        ? '当前记忆库 <strong class="mono">' + escapeHtml(state.data.root) + '</strong> 没有改变，所有记忆都没有改动。'
+        : '记忆库位置没有改变，没有写入任何文件。';
+      return showInfoDialog({
+        kicker: '切换记忆库', title: '这次没有切换',
+        html: '<p style="margin:0 0 10px;color:#7C3A2E">' + escapeHtml(message) + '</p><p style="margin:0;color:var(--muted);font-size:11.5px">' + note + '</p>',
+        buttonText: '知道了'
+      });
+    }).then(function () {
+      el.libraryPill.disabled = false;
+    });
+  }
+
   function showHealthDialog() {
     if (!state.data) {
       showToast(state.fatal || '还没有读取到记忆库信息。', { type: 'error' });
@@ -1493,7 +1535,7 @@
     });
     el.searchClear.addEventListener('click', function () { clearSearch(); });
     el.refreshBtn.addEventListener('click', function () { refreshState(true); });
-    el.libraryPill.addEventListener('click', showHealthDialog);
+    el.libraryPill.addEventListener('click', chooseRoot);
     el.writeBtn.addEventListener('click', function () { openCompose(); });
     el.sideFoot.addEventListener('click', function (e) {
       if (e.target.closest('#status-btn')) showHealthDialog();
@@ -1532,6 +1574,7 @@
         if (action === 'clear-search') { clearSearch(); return; }
         if (action === 'go-inbox') { setView({ kind: 'inbox' }); return; }
         if (action === 'consolidate') { startConsolidate(); return; }
+        if (action === 'choose-root') { chooseRoot(); return; }
         if (action === 'retry-boot') { state.fatal = null; renderAll(); boot(); return; }
       }
       var filterEl = e.target.closest('[data-filter-kind]');

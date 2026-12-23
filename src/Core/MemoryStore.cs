@@ -15,7 +15,7 @@ namespace MemoryNotebook.Core
     /// </summary>
     public class MemoryStore
     {
-        public const string AppVersion = "1.0.0";
+        public const string AppVersion = "1.0.1";
         private readonly string _root;
         private readonly string _memDir;
         private readonly string _inboxDir;
@@ -27,6 +27,7 @@ namespace MemoryNotebook.Core
         {
             if (string.IsNullOrWhiteSpace(root)) root = ResolveRoot();
             _root = Path.GetFullPath(root);
+            RootPinnedByEnv = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MEMORY_NOTEBOOK_ROOT"));
             _memDir = Path.Combine(_root, "memory");
             _inboxDir = Path.Combine(_root, "inbox");
             _memPy = Path.Combine(_root, "scripts", "mem.py");
@@ -38,11 +39,17 @@ namespace MemoryNotebook.Core
         public string Root { get { return _root; } }
         public string MemPy { get { return _memPy; } }
         public string Python { get { return _python; } }
+        public bool RootPinnedByEnv { get; private set; }
 
-        public static string ResolveRoot()
+        public static string ResolveRoot(string dataDir = null)
         {
             string env = Environment.GetEnvironmentVariable("MEMORY_NOTEBOOK_ROOT");
             if (!string.IsNullOrWhiteSpace(env)) return env.Trim();
+            if (!string.IsNullOrWhiteSpace(dataDir))
+            {
+                string saved = RootPreference.Load(dataDir);
+                if (!string.IsNullOrWhiteSpace(saved)) return saved;
+            }
             string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
             if (string.IsNullOrWhiteSpace(docs)) docs = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             if (string.IsNullOrWhiteSpace(docs)) docs = ".";
@@ -340,6 +347,7 @@ namespace MemoryNotebook.Core
             state.MemPy = _memPy;
             state.GeneratedAt = NowIso();
             state.AppVersion = AppVersion;
+            state.RootPinnedByEnv = RootPinnedByEnv;
             state.Docs = docs;
             state.Pending = pending;
             state.Projects = projects;

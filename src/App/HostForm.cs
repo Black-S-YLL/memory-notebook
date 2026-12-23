@@ -21,7 +21,7 @@ namespace MemoryNotebook.App
         private const int MaxMessageChars = 200000;
 
         private readonly HostConfig _config;
-        private readonly MemoryStore _store;
+        private MemoryStore _store;
         private readonly WebView2 _webView;
         private readonly JsonSerializerSettings _json;
         private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
@@ -36,7 +36,7 @@ namespace MemoryNotebook.App
             _json = new JsonSerializerSettings();
             _json.ContractResolver = new CamelCasePropertyNamesContractResolver();
 
-            Text = "记忆本 · " + Path.GetFileName(config.Root.TrimEnd('\\', '/'));
+            Text = "记忆本 · " + VaultTitle(config.Root);
             AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.Manual;
             Size = new Size(1440, 900);
@@ -74,6 +74,27 @@ namespace MemoryNotebook.App
         protected override bool ShowWithoutActivation
         {
             get { return _config.HideWindow; }
+        }
+
+        private static string VaultTitle(string root)
+        {
+            string trimmed = (root ?? "").TrimEnd('\\', '/');
+            string name = Path.GetFileName(trimmed);
+            return string.IsNullOrEmpty(name) ? root : name;
+        }
+
+        private string ShowFolderPicker(string currentRoot)
+        {
+            if (InvokeRequired)
+                return (string)Invoke(new Func<string>(() => ShowFolderPicker(currentRoot)));
+            using (FolderBrowserDialog dialog = new FolderBrowserDialog())
+            {
+                dialog.Description = "选择记忆库文件夹（需包含 memory 文件夹和 scripts\\mem.py）";
+                dialog.ShowNewFolderButton = false;
+                if (!string.IsNullOrWhiteSpace(currentRoot) && Directory.Exists(currentRoot))
+                    dialog.SelectedPath = currentRoot;
+                return dialog.ShowDialog(this) == DialogResult.OK ? dialog.SelectedPath : null;
+            }
         }
 
         protected override void OnShown(EventArgs e)
@@ -292,6 +313,29 @@ namespace MemoryNotebook.App
                         {
                             StateDto state = await Task.Run(() => _store.GetState());
                             SendOk(id, state);
+                            break;
+                        }
+                    case "root:choose":
+                        {
+                            if (_config.HideWindow)
+                                throw new NotebookException("HOST_UNAVAILABLE", "当前窗口不可用，暂时不能选择记忆库文件夹。");
+                            string selected = ShowFolderPicker(_store.Root);
+                            if (_closing || IsDisposed) return;
+                            if (string.IsNullOrEmpty(selected))
+                            {
+                                SendOk(id, new { cancelled = true });
+                                break;
+                            }
+                            string newRoot = RootPreference.Validate(selected);
+                            MemoryStore candidate = new MemoryStore(newRoot, _config.Python);
+                            StateDto newState = await Task.Run(() => candidate.GetState());
+                            if (_closing || IsDisposed) return;
+                            RootPreference.Save(_config.DataDir, newRoot);
+                            _store = candidate;
+                            _config.Root = newRoot;
+                            Text = "记忆本 · " + VaultTitle(newRoot);
+                            HostLog.Write("root-switched");
+                            SendOk(id, new { cancelled = false, root = newRoot, state = newState });
                             break;
                         }
                     case "note:add":

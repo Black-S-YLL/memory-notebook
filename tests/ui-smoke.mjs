@@ -132,7 +132,8 @@ const fixture = {
   root: 'C:\\demo\\memory-vault',
   memPy: 'C:\\demo\\memory-vault\\scripts\\mem.py',
   generatedAt: NOW,
-  appVersion: '1.0.0',
+  appVersion: '1.0.1',
+  rootPinnedByEnv: false,
   docs,
   pending: [
     {
@@ -160,6 +161,7 @@ const mockSource = `(() => {
   let seq = 0;
   const listeners = [];
   const calls = [];
+  let rootChoices = [];
   function localIso(d) {
     d = d || new Date();
     const pad = (n) => String(Math.abs(Math.trunc(n))).padStart(2, '0');
@@ -168,7 +170,8 @@ const mockSource = `(() => {
   }
   const test = window.__mnTest = {
     calls,
-    snapshot() { return { pendingCount: state.pending.length, docCount: state.docs.length, pendingTitles: state.pending.map(p => p.title), totalDocs: state.stats.totalDocs }; }
+    queueRootChoices(list) { rootChoices = (list || []).slice(); },
+    snapshot() { return { pendingCount: state.pending.length, docCount: state.docs.length, pendingTitles: state.pending.map(p => p.title), totalDocs: state.stats.totalDocs, root: state.root, rootPinnedByEnv: !!state.rootPinnedByEnv }; }
   };
   function reply(msg) { listeners.slice().forEach(fn => fn({ data: JSON.stringify(msg) })); }
   function handle(req) {
@@ -176,6 +179,18 @@ const mockSource = `(() => {
     try {
       if (req.method === 'state:get') {
         reply({ v: 1, id, ok: true, result: JSON.parse(JSON.stringify(state)) });
+      } else if (req.method === 'root:choose') {
+        const choice = rootChoices.shift();
+        if (!choice || choice.cancel) {
+          reply({ v: 1, id, ok: true, result: { cancelled: true } });
+        } else if (choice.error) {
+          reply({ v: 1, id, ok: false, error: { code: choice.code || 'INVALID_VAULT', message: choice.error } });
+        } else {
+          state.root = choice.root;
+          state.memPy = choice.root.replace(/[\\\\/]+$/, '') + '\\\\scripts\\\\mem.py';
+          state.rootPinnedByEnv = !!choice.pinned;
+          reply({ v: 1, id, ok: true, result: { cancelled: false, root: state.root, state: JSON.parse(JSON.stringify(state)) } });
+        }
       } else if (req.method === 'note:add') {
         const d = req.payload && req.payload.draft;
         if (!d || !d.title || !d.text) throw new Error('标题和正文不能为空');
@@ -231,7 +246,7 @@ const mockSource = `(() => {
     postMessage(raw) {
       let req; try { req = JSON.parse(raw); } catch (e) { return; }
       calls.push({ method: req.method, payload: req.payload || {} });
-      const wait = req.method === 'note:add' ? 180 : (req.method === 'inbox:consolidate' ? ((req.payload && req.payload.dryRun) ? 140 : 280) : 0);
+      const wait = req.method === 'root:choose' ? 220 : (req.method === 'note:add' ? 180 : (req.method === 'inbox:consolidate' ? ((req.payload && req.payload.dryRun) ? 140 : 280) : 0));
       setTimeout(() => handle(req), wait);
     }
   };
@@ -662,8 +677,8 @@ async function main() {
     await waitFor("!!document.querySelector('.atlas')", 'back to atlas');
   });
 
-  await test('health: library pill explains structure and verify result', async () => {
-    await $click('#library-pill');
+  await test('health: status button explains structure and verify result', async () => {
+    await $click('#status-btn');
     await waitFor("!!document.querySelector('.confirm-layer .output-pre') && document.querySelector('#info-dialog-title').textContent === '校验通过，记忆库很整齐'", 'health dialog');
     const body = await $text('.confirm-layer .dialog-body');
     includes(body, 'verify OK', 'verify summary visible');
@@ -675,6 +690,70 @@ async function main() {
     shots.push(await shot('09-health.png'));
     await $click('.confirm-layer [data-ok]');
     await waitFor("!document.querySelector('.confirm-layer')", 'health dialog closes');
+  });
+
+  await test('v1.0.1 vault switcher: visible entry, cancel, validation failure, remember and env warning', async () => {
+    const oldRoot = 'C:\\demo\\memory-vault';
+    const newRoot = 'D:\\记忆资料\\主库';
+    const pinnedRoot = 'E:\\archive\\vault';
+    includes(await $text('#library-pill .library-switch-text'), '切换', 'visible switch label');
+    includes(await evalVal("document.querySelector('#library-pill').title"), '切换记忆库', 'pill tooltip explains switching');
+
+    await evalVal('window.__mnTest.queueRootChoices(' + JSON.stringify([{ cancel: true }]) + ')');
+    await $click('#library-pill');
+    eq(await evalVal("document.querySelector('#library-pill').disabled"), true, 'switch control disabled while picker is open');
+    await waitFor("document.querySelector('#library-pill').disabled === false", 'cancelled picker re-enables the control');
+    eq((await testCalls()).filter((c) => c.method === 'root:choose').length, 1, 'pill click asks the host to choose a folder');
+    eq(await $count('.confirm-layer'), 0, 'cancelled picker shows no dialog or health panel');
+    eq(await $text('#library-path'), oldRoot, 'cancelled picker keeps current path');
+    eq((await snapshot()).root, oldRoot, 'cancelled picker keeps host root');
+
+    const badMessage = '这个文件夹不是记忆库：缺少 memory 文件夹。请选择同时包含 memory/ 和 scripts\\mem.py 的目录。';
+    await evalVal('window.__mnTest.queueRootChoices(' + JSON.stringify([{ error: badMessage }]) + ')');
+    await $click('#library-pill');
+    await waitFor("!!document.querySelector('.confirm-layer') && document.querySelector('#info-dialog-title').textContent === '这次没有切换'", 'invalid vault error dialog');
+    let dialogBody = await $text('.confirm-layer .dialog-body');
+    includes(dialogBody, '缺少 memory 文件夹', 'validation reason is shown');
+    includes(dialogBody, oldRoot, 'dialog reminds which vault is still open');
+    includes(dialogBody, '所有记忆都没有改动', 'dialog explains no data changed');
+    eq(await $text('#library-path'), oldRoot, 'failed validation keeps current path');
+    eq((await snapshot()).root, oldRoot, 'failed validation keeps host root');
+    shots.push(await shot('12-root-switch-error.png'));
+    await $click('.confirm-layer [data-ok]');
+    await waitFor("!document.querySelector('.confirm-layer')", 'error dialog closes');
+
+    await $set('#search-input', '收件箱');
+    await waitFor("document.querySelector('.content-title') && document.querySelector('.content-title').textContent.includes('搜索')", 'search is active before switching');
+    await evalVal('window.__mnTest.queueRootChoices(' + JSON.stringify([{ root: newRoot }]) + ')');
+    await $click('#library-pill');
+    eq(await evalVal("document.querySelector('#library-pill').disabled"), true, 'switch control disabled while host validates and loads vault');
+    await waitFor('document.querySelector("#library-path").textContent === ' + JSON.stringify(newRoot) + " && !!document.querySelector('.toast')", 'new root appears with success toast');
+    eq(await evalVal("document.querySelector('#library-pill').disabled"), false, 'switch control enabled after success');
+    let toast = await $text('.toast');
+    includes(toast, '已切换记忆库', 'switch success toast');
+    includes(toast, '下次启动会继续使用这个位置', 'toast explains location is remembered');
+    eq(await evalVal("document.querySelector('.toast').classList.contains('warning')"), false, 'normal switch uses success styling');
+    eq(await evalVal("document.querySelector('#search-input').value"), '', 'old vault search cleared');
+    eq(await $text('.content-title'), '全部记忆', 'switching vault resets the view to all memories');
+    eq((await snapshot()).root, newRoot, 'host state now points at new vault');
+    eq((await testCalls()).filter((c) => c.method === 'root:choose').length, 3, 'one root:choose per picker attempt');
+    shots.push(await shot('13-root-switched.png'));
+
+    await evalVal('window.__mnTest.queueRootChoices(' + JSON.stringify([{ root: pinnedRoot, pinned: true }]) + ')');
+    await $click('#library-pill');
+    await waitFor('document.querySelector("#library-path").textContent === ' + JSON.stringify(pinnedRoot) + " && !!document.querySelector('.toast.warning')", 'env-pinned warning toast');
+    toast = await $text('.toast.warning');
+    includes(toast, '已切换记忆库', 'pinned switch still succeeds for this session');
+    includes(toast, 'MEMORY_NOTEBOOK_ROOT 仍优先', 'warning explains env precedence');
+    includes(toast, '下次启动会回到环境变量指定的位置', 'warning explains what happens on next launch');
+    shots.push(await shot('14-root-env-warning.png'));
+
+    await $click('.toast-close');
+    await waitFor("!document.querySelector('.toast')", 'warning toast dismissed');
+    await evalVal('window.__mnTest.queueRootChoices(' + JSON.stringify([{ root: newRoot }]) + ')');
+    await $click('#library-pill');
+    await waitFor('document.querySelector("#library-path").textContent === ' + JSON.stringify(newRoot) + " && !!document.querySelector('.toast:not(.warning)')", 'normal remembered root restored for layout checks');
+    eq((await snapshot()).rootPinnedByEnv, false, 'normal switched root is not env-pinned');
   });
 
   await test('viewport 1280x800: columns, controls and composer stay inside the frame', async () => {

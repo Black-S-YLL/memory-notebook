@@ -15,6 +15,7 @@ MemoryNotebook.exe
   └─ Core adapter (src/Core)
        ├─ MemoryStore     read vault, validate drafts, health check
        ├─ MemCli          isolated child process for scripts/mem.py
+       ├─ RootPreference  validate, load and atomically save the chosen vault path
        └─ Frontmatter     small YAML-like frontmatter reader
 
 wwwroot/
@@ -55,12 +56,26 @@ mapped to the local `wwwroot` folder. The page talks to the host through
 
 `HostForm` rejects messages that do not come from the trusted virtual origin,
 are too large, have malformed frames, or use another protocol version. The
-accepted methods are `state:get`, `note:add` and `inbox:consolidate`. Requests
+accepted methods are `state:get`, `root:choose`, `note:add` and `inbox:consolidate`. Requests
 are serialized through a gate, and child processes have timeouts.
 
 DevTools and a fixed debugging port are opt-in through environment variables
 for local diagnostics and automated acceptance testing; they are off by
 default. The build contains no updater and makes no outbound HTTP calls.
+
+## Vault selection
+
+`MemoryStore.ResolveRoot` picks the vault in this order: the
+`MEMORY_NOTEBOOK_ROOT` environment variable, the saved preference in the app
+data directory, then `Documents\MemoryVault`. `root:choose` opens the native
+folder picker. After the user selects a folder, the host validates that it
+contains `memory/` and `scripts/mem.py`, and reads its state through the normal
+adapter before calling `RootPreference.Save`. Only then is
+the active store swapped. Cancelling, picking an invalid folder or failing to
+read the candidate leaves both the active store and the saved preference
+untouched. A successful choice is written atomically as `root-preference.json`
+in the app data directory and is reused on the next launch unless the
+environment variable overrides it; the UI warns about that precedence.
 
 ## Failure policy
 

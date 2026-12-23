@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$Root,
     [string]$BuildDir = '',
-    [string]$Python = $(if ($env:MEMORY_NOTEBOOK_PYTHON) { $env:MEMORY_NOTEBOOK_PYTHON } else { 'python' })
+    [string]$Python = $(if ($env:MEMORY_NOTEBOOK_PYTHON) { $env:MEMORY_NOTEBOOK_PYTHON } else { 'python' }),
+    [string]$DataDir = ''
 )
 # Backend acceptance smoke test. ALWAYS pass a disposable COPY of a vault:
 # this script deliberately writes through MemoryStore -> mem.py add / consolidate.
@@ -28,9 +29,22 @@ function Expect-Rejected($name, [string]$json) {
     }
     Check $name $rejected
 }
+function Expect-VaultRejected($name, [string]$path, [string]$code) {
+    $got = ''
+    try {
+        [void][MemoryNotebook.Core.RootPreference]::Validate($path)
+    } catch {
+        $ex = $_.Exception
+        while ($ex -is [Management.Automation.MethodInvocationException] -and $ex.InnerException) { $ex = $ex.InnerException }
+        if ($ex -is [MemoryNotebook.Core.NotebookException]) { $got = $ex.Code }
+        else { Write-Output ("  unexpected exception: " + $ex.GetType().FullName) }
+    }
+    Check $name ($got -eq $code)
+}
 
 $before = $s.GetState()
 Write-Output ("vault docs=" + $before.Docs.Count + " pending=" + $before.Pending.Count + " health=" + $before.Health.Ok)
+Check 'core version is 1.0.1' ($before.AppVersion -eq '1.0.1')
 Check 'health verify passes' ([bool]$before.Health.Ok)
 
 Expect-Rejected 'reject bad type' '{"type":"note","title":"x","text":"y"}'
@@ -47,12 +61,17 @@ Check 'invalid drafts do not write inbox' ($mid.Pending.Count -eq $before.Pendin
 
 $title = -join ([char[]](0x8BB0,0x5FC6,0x672C,0x5192,0x70DF,0x6D4B,0x8BD5))
 $text = -join ([char[]](0x8BB0,0x4F4F,0x8FD9,0x6761))
+$suffix = [Guid]::NewGuid().ToString('N').Substring(0, 8)
+$lessonTitle = "Notebook smoke lesson $suffix"
+$decisionTitle = "Notebook smoke decision $suffix"
 $journal = '{"type":"journal","title":"\u8bb0\u5fc6\u672c\u5192\u70df\u6d4b\u8bd5","text":"\u8bb0\u4f4f\u8fd9\u6761 \u2713","topic":"notebook.smoke","tags":["smoke","smoke","\u8bb0\u5fc6\u672c"],"confidence":0.75}'
 $receipt = $s.AddNote([Newtonsoft.Json.Linq.JObject]::Parse($journal))
 Write-Output ("add journal receipt: " + $receipt)
 Check 'journal add returns receipt' ($receipt.Length -gt 0)
-[void]$s.AddNote([Newtonsoft.Json.Linq.JObject]::Parse('{"type":"lesson","title":"Notebook smoke lesson","text":"Validate before writing.","topic":"notebook.smoke","tags":["smoke"],"confidence":0.65}'))
-[void]$s.AddNote([Newtonsoft.Json.Linq.JObject]::Parse('{"type":"decision","title":"Notebook smoke decision","text":"Writes go through mem.py only.","topic":"notebook.smoke","tags":["smoke"],"confidence":0.9}'))
+$lessonJson = '{"type":"lesson","title":"' + $lessonTitle + '","text":"Validate before writing.","topic":"notebook.smoke","tags":["smoke"],"confidence":0.65}'
+$decisionJson = '{"type":"decision","title":"' + $decisionTitle + '","text":"Writes go through mem.py only.","topic":"notebook.smoke","tags":["smoke"],"confidence":0.9}'
+[void]$s.AddNote([Newtonsoft.Json.Linq.JObject]::Parse($lessonJson))
+[void]$s.AddNote([Newtonsoft.Json.Linq.JObject]::Parse($decisionJson))
 
 $afterAdd = $s.GetState()
 Check 'three adds increase pending by three' ($afterAdd.Pending.Count -eq $before.Pending.Count + 3)
@@ -84,8 +103,8 @@ foreach ($d in $after.Docs) {
     # mem.py consolidates journal entries as timeline bullets under the daily journal;
     # the title/topic stay in the inbox receipt, while the body text lands in the timeline.
     if ($d.Type -eq 'journal' -and $d.Body.Contains($text)) { $foundJournal = $true }
-    if ($d.Title -eq 'Notebook smoke lesson' -and $d.Type -eq 'lesson' -and $d.Topic -eq 'notebook.smoke') { $foundLesson = $true }
-    if ($d.Title -eq 'Notebook smoke decision' -and $d.Type -eq 'decision' -and $d.Topic -eq 'notebook.smoke') { $foundDecision = $true }
+    if ($d.Title -eq $lessonTitle -and $d.Type -eq 'lesson' -and $d.Topic -eq 'notebook.smoke') { $foundLesson = $true }
+    if ($d.Title -eq $decisionTitle -and $d.Type -eq 'decision' -and $d.Topic -eq 'notebook.smoke') { $foundDecision = $true }
 }
 Check 'journal timeline contains unicode body after consolidate' $foundJournal
 Check 'lesson document is readable' $foundLesson
@@ -93,6 +112,61 @@ Check 'decision document is readable' $foundDecision
 $stillPending = $false
 foreach ($p in $after.Pending) { if ($p.Title -eq $title) { $stillPending = $true } }
 Check 'journal no longer pending' (-not $stillPending)
+
+# ---- v1.0.1: vault selection validation and remembered location ----
+if (-not $DataDir) { $DataDir = Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($Root))) ('prefs-' + [Guid]::NewGuid().ToString('N').Substring(0, 10)) }
+$dataFull = [IO.Path]::GetFullPath($DataDir)
+[void][IO.Directory]::CreateDirectory($dataFull)
+$vaultFull = [IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
+Check 'valid vault is normalized' ([MemoryNotebook.Core.RootPreference]::Validate($Root) -eq $vaultFull)
+Check 'valid vault with trailing slash is normalized' ([MemoryNotebook.Core.RootPreference]::Validate($Root + '\') -eq $vaultFull)
+Expect-VaultRejected 'reject empty vault path' '' 'INVALID_VAULT'
+$emptyDir = Join-Path $dataFull 'not-a-vault-empty'
+[void][IO.Directory]::CreateDirectory($emptyDir)
+Expect-VaultRejected 'reject folder without memory directory' $emptyDir 'INVALID_VAULT'
+$missingDir = Join-Path $dataFull 'no-such-vault'
+Expect-VaultRejected 'reject nonexistent vault folder' $missingDir 'INVALID_VAULT'
+$noCli = Join-Path $dataFull 'vault-without-cli'
+[void][IO.Directory]::CreateDirectory((Join-Path $noCli 'memory'))
+Expect-VaultRejected 'reject vault without scripts/mem.py' $noCli 'INVALID_VAULT'
+$secondVault = Join-Path $dataFull 'second-vault'
+[void][IO.Directory]::CreateDirectory((Join-Path $secondVault 'memory'))
+[void][IO.Directory]::CreateDirectory((Join-Path $secondVault 'scripts'))
+[IO.File]::WriteAllText((Join-Path $secondVault 'scripts\mem.py'), "# test vault marker`n")
+$secondFull = [IO.Path]::GetFullPath($secondVault).TrimEnd('\', '/')
+Check 'minimal vault with memory and mem.py is accepted' ([MemoryNotebook.Core.RootPreference]::Validate($secondVault) -eq $secondFull)
+
+$prefPath = Join-Path $dataFull 'preferences.json'
+Check 'preference path lives in app data dir' ([MemoryNotebook.Core.RootPreference]::FilePath($dataFull) -eq $prefPath)
+Check 'missing preference loads as null' ($null -eq [MemoryNotebook.Core.RootPreference]::Load($dataFull))
+[MemoryNotebook.Core.RootPreference]::Save($dataFull, $vaultFull)
+Check 'preference file written' (Test-Path -LiteralPath $prefPath)
+$savedJson = Get-Content -Raw -Encoding UTF8 -LiteralPath $prefPath | ConvertFrom-Json
+Check 'preference stores version and normalized root' ([int]$savedJson.version -eq 1 -and $savedJson.root -eq $vaultFull)
+Check 'saved preference round-trips' ([MemoryNotebook.Core.RootPreference]::Load($dataFull) -eq $vaultFull)
+[MemoryNotebook.Core.RootPreference]::Save($dataFull, $secondFull)
+Check 'saving again replaces previous preference atomically' ([MemoryNotebook.Core.RootPreference]::Load($dataFull) -eq $secondFull -and -not (Test-Path -LiteralPath ($prefPath + '.tmp')))
+[MemoryNotebook.Core.RootPreference]::Save($dataFull, $vaultFull)
+
+$corruptDir = Join-Path $dataFull 'corrupt-prefs'
+[void][IO.Directory]::CreateDirectory($corruptDir)
+[IO.File]::WriteAllText((Join-Path $corruptDir 'preferences.json'), '{not json', [Text.UTF8Encoding]::new($false))
+Check 'unreadable preference is ignored instead of crashing' ($null -eq [MemoryNotebook.Core.RootPreference]::Load($corruptDir))
+
+$oldRootEnv = [Environment]::GetEnvironmentVariable('MEMORY_NOTEBOOK_ROOT', 'Process')
+try {
+    [Environment]::SetEnvironmentVariable('MEMORY_NOTEBOOK_ROOT', $null, 'Process')
+    Check 'remembered root is used when env is absent' ([MemoryNotebook.Core.MemoryStore]::ResolveRoot($dataFull) -eq $vaultFull)
+    [Environment]::SetEnvironmentVariable('MEMORY_NOTEBOOK_ROOT', $secondFull, 'Process')
+    Check 'environment root still overrides remembered root' ([MemoryNotebook.Core.MemoryStore]::ResolveRoot($dataFull) -eq $secondFull)
+    $pinnedStore = New-Object MemoryNotebook.Core.MemoryStore($secondFull, $Python)
+    Check 'host state marks environment-pinned root' ($pinnedStore.RootPinnedByEnv -eq $true)
+    [Environment]::SetEnvironmentVariable('MEMORY_NOTEBOOK_ROOT', $null, 'Process')
+    $freeStore = New-Object MemoryNotebook.Core.MemoryStore($secondFull, $Python)
+    Check 'host state does not mark a selected root as env-pinned' ($freeStore.RootPinnedByEnv -eq $false)
+} finally {
+    [Environment]::SetEnvironmentVariable('MEMORY_NOTEBOOK_ROOT', $oldRootEnv, 'Process')
+}
 
 if ($failures.Count -gt 0) { Write-Output ("RESULT FAIL count=" + $failures.Count); exit 1 }
 Write-Output 'RESULT PASS'

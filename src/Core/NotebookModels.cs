@@ -76,6 +76,7 @@ namespace MemoryNotebook.Core
         public string MemPy { get; set; }
         public string GeneratedAt { get; set; }
         public string AppVersion { get; set; }
+        public bool RootPinnedByEnv { get; set; }
         public List<DocDto> Docs { get; set; }
         public List<InboxDto> Pending { get; set; }
         public List<string> Projects { get; set; }

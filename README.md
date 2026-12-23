@@ -6,7 +6,7 @@
 
 ![记忆本主界面（合成演示数据）](docs/preview-public.png)
 
-> 当前版本 v1.0.0 · Windows x64 · MIT License。单文件构建约 1.87 MiB，界面使用原生 HTML/CSS/JS，无前端框架、无 CDN、无遥测。
+> 当前版本 v1.0.1 · Windows x64 · MIT License。单文件构建约 1.87 MiB，界面使用原生 HTML/CSS/JS，无前端框架、无 CDN、无遥测。
 
 ## 它能做什么
 
@@ -16,10 +16,11 @@
 - **轻松写**：选类型（决策 / 教训 / 日志）、填标题正文，可选主题、项目、标签和把握程度，保存进收件箱。
 - **先预览再入库**：收件箱里点「整理入库」，先展示 `mem.py consolidate --dry-run` 的真实输出，确认后才执行并重新读取正式记忆。
 - **只读体检**：左上角记忆库徽标运行只读的 `mem.py verify`，展示校验结果。
+- **换个记忆库**：点右上角记忆库位置 →「切换」，选同时含有 `memory/` 和 `scripts/mem.py` 的文件夹；校验和试读通过后才记住新位置并切换，下次启动仍然生效。
 
 ## 下载与启动
 
-前往 [Releases](../../releases/latest) 下载 `MemoryNotebook-1.0.0-win-x64.exe`。它是单个可执行文件，放到任意目录即可，不需要安装器。
+前往 [Releases](../../releases/latest) 下载 `MemoryNotebook-1.0.1-win-x64.exe`。它是单个可执行文件，放到任意目录即可，不需要安装器。
 
 运行前提：
 
@@ -28,18 +29,24 @@
 - Microsoft Edge WebView2 Runtime（Win11 通常已自带）；
 - 写笔记和运行体检需要 Python 3（读取界面本身不调用 Python）。
 
-记忆本默认读取「文档」目录下的 `MemoryVault`。记忆库在其他位置时，启动前设置环境变量：
+记忆库位置按以下优先级决定：`MEMORY_NOTEBOOK_ROOT` 环境变量 → 上次在界面里成功切换的位置 → 默认「文档」目录下的 `MemoryVault`。首次启动时可以用环境变量指定已有记忆库：
 
 ```powershell
 $env:MEMORY_NOTEBOOK_ROOT   = 'D:\my-vault'
 $env:MEMORY_NOTEBOOK_PYTHON = 'C:\Python312\python.exe'
 $env:MEMORY_NOTEBOOK_AUTHOR = 'human:your-name'
-.\MemoryNotebook-1.0.0-win-x64.exe
+.\MemoryNotebook-1.0.1-win-x64.exe
 ```
 
 - `MEMORY_NOTEBOOK_PYTHON` 未设置时，会依次在 `PATH` 和常见 Python 安装目录里寻找 `python.exe`、`python3.exe`、`py.exe`；也可以直接设置该变量。
 - `MEMORY_NOTEBOOK_AUTHOR` 未设置时，来源写为 `human:<Windows 用户名>（记忆本）`。
 - 单文件启动时会把 WebView2 加载器和界面资源按内容哈希解包到 `%LOCALAPPDATA%\MemoryNotebook\runtime\`，只占几 MB（WebView2 缓存另计），不会写进记忆库。
+
+### 在界面里切换记忆库位置
+
+右上角显示当前记忆库路径，点它再点「切换」，选择有效的记忆库文件夹。程序先校验目录、试读新库，成功后才把位置写入 `%LOCALAPPDATA%\MemoryNotebook\root-preference.json`（原子替换）并切换到新库；取消、选错或读取失败时保留原位置，不改动任何记忆文件。切换后库是否健康仍以左下角的 `mem.py verify` 结果为准。
+
+`MEMORY_NOTEBOOK_ROOT` 始终优先级最高：如果启动时设置了它，在界面里切换只会临时生效，下次启动仍会回到环境变量指定的位置，界面会明确提示。希望新选的位置长期生效时，启动前不要设置该环境变量。
 
 ### 接入你自己的记忆库
 
@@ -70,7 +77,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -SingleFil
 
 ## 测试
 
-后端冒烟测试只应指向记忆库的**一次性临时副本**，脚本会真实调用 `add` 与 `consolidate`：
+后端冒烟测试只应指向干净记忆库的**一次性临时副本**，脚本会真实调用 `add` 与 `consolidate`，请避免使用已有待整理草稿的库副本：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/backend-smoke.ps1 `

@@ -27,9 +27,9 @@ namespace MemoryNotebook.App
         public static HostConfig Load(string wwwRootOverride = null)
         {
             HostConfig c = new HostConfig();
-            c.Root = MemoryStore.ResolveRoot();
-            c.Python = MemoryStore.ResolvePython();
             c.DataDir = ResolveDataDir();
+            c.Root = MemoryStore.ResolveRoot(c.DataDir);
+            c.Python = MemoryStore.ResolvePython();
             string wv = Environment.GetEnvironmentVariable("MEMORY_NOTEBOOK_WEBVIEW_DIR");
             c.WebViewDir = string.IsNullOrWhiteSpace(wv) ? Path.Combine(c.DataDir, "WebView2") : Path.GetFullPath(wv);
             string log = Environment.GetEnvironmentVariable("MEMORY_NOTEBOOK_LOG_FILE");
