@@ -1067,6 +1067,129 @@
   function removeLayer(layer) { if (layer && layer.parentNode) layer.parentNode.removeChild(layer); }
 
   /* ------------------------------ health / library info ------------------------------ */
+  function pythonSourceLabel(source) {
+    var labels = {
+      remembered: '已记住', env: '环境变量', registry: '系统注册信息', path: '系统 PATH',
+      tools: '工具目录', standard: '常见安装目录', configured: '本次指定', unknown: '自动识别', none: '未找到'
+    };
+    return labels[source] || '已识别';
+  }
+
+  function showSettingsDialog() {
+    if (!hasBridge()) { showToast('这个界面需要在“记忆本”桌面程序中打开。', { type: 'error' }); return Promise.resolve(); }
+    if (!state.data) { showToast(state.fatal || '还没有读取到记忆本信息。', { type: 'error' }); return Promise.resolve(); }
+    dismissToasts();
+    return new Promise(function (resolve) {
+      var layer = document.createElement('div');
+      layer.className = 'modal-layer confirm-layer settings-layer';
+      layer.innerHTML = '<div class="dialog dialog-wide settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-dialog-title">' +
+        '<div class="dialog-head"><div class="dialog-kicker">应用设置</div><h3 class="dialog-title" id="settings-dialog-title">设置记忆本</h3></div>' +
+        '<div class="dialog-body settings-body" data-settings-body></div>' +
+        '<div class="dialog-foot"><button type="button" class="btn btn-secondary" data-settings-close>关闭</button></div></div>';
+      document.getElementById('modal-root').appendChild(layer);
+      var body = layer.querySelector('[data-settings-body]');
+      var prev = document.activeElement, done = false, busy = false, busyAction = '', errorText = '';
+
+      function finish(reason) {
+        if (done || busy) return;
+        done = true;
+        document.removeEventListener('keydown', onKey, true);
+        if (layer.parentNode) layer.parentNode.removeChild(layer);
+        if (prev && prev.focus) { try { prev.focus(); } catch (e) { } }
+        resolve(reason || 'close');
+      }
+      function onKey(e) {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish('close'); }
+        else if (e.key === 'Tab') { e.preventDefault(); trapFocus(e, layer); }
+      }
+      function focusAction(action) {
+        setTimeout(function () {
+          var target = layer.querySelector(action ? '[data-settings-action="' + action + '"]' : '[data-settings-close]');
+          if (target && !target.disabled) { try { target.focus(); } catch (e) { } }
+        }, 0);
+      }
+      function renderBody() {
+        var d = state.data || {};
+        var python = d.python || '';
+        var source = d.pythonSource || (python ? 'unknown' : 'none');
+        var envPinned = source === 'env';
+        var missing = !python;
+        var html = '';
+        if (errorText) {
+          html += '<div class="callout danger settings-error" role="alert">' + icon('alert') + '<div><strong>这次没有改成功：</strong>' + escapeHtml(errorText) + '</div></div>';
+        }
+        html += '<div class="settings-row">' +
+          '<div class="settings-row-head"><div><div class="settings-label">应用数据</div>' +
+          '<div class="settings-desc">内置运行依赖、WebView2 缓存、日志和偏好都放在这个便携目录，跟着程序走。</div></div>' +
+          '<span class="settings-chip chip-quiet">便携目录</span></div>' +
+          '<div class="settings-value mono" data-setting="data-dir">' + escapeHtml(d.dataDir || '当前会话未提供') + '</div>' +
+          '</div>';
+        html += '<div class="settings-row">' +
+          '<div class="settings-row-head"><div><div class="settings-label">记忆库</div>' +
+          '<div class="settings-desc">这是你正在读写的正式记忆库；切换只改以后打开的库，不会搬动或删除任何文件。</div></div>' +
+          '<button type="button" class="btn btn-secondary btn-sm" data-settings-action="root"' + (busy ? ' disabled' : '') + '>切换位置…</button></div>' +
+          '<div class="settings-value mono" data-setting="root">' + escapeHtml(d.root || '—') + '</div>' +
+          '</div>';
+        var chip = missing ? '<span class="settings-chip chip-missing">未找到</span>' : '<span class="settings-chip ' + (envPinned ? 'chip-warning' : 'chip-ok') + '">' + escapeHtml(pythonSourceLabel(source)) + '</span>';
+        html += '<div class="settings-row">' +
+          '<div class="settings-row-head"><div><div class="settings-label">Python 运行环境</div>' +
+          '<div class="settings-desc">写笔记前的校验、整理入库和只读体检，都通过本机的 Python 3 调用官方 mem.py。</div></div>' + chip + '</div>' +
+          '<div class="settings-value mono' + (missing ? ' settings-value-missing' : '') + '" data-setting="python">' + escapeHtml(python || '未找到，暂时只能只读浏览') + '</div>' +
+          '<div class="settings-actions">' +
+          '<button type="button" class="btn btn-secondary btn-sm" data-settings-action="auto-python"' + (busy ? ' disabled' : '') + '>' + (busy && busyAction === 'auto-python' ? '正在查找…' : '自动查找') + '</button>' +
+          '<button type="button" class="btn btn-primary btn-sm" data-settings-action="choose-python"' + (busy ? ' disabled' : '') + '>' + (busy && busyAction === 'choose-python' ? '正在检查…' : '选择 python.exe') + '</button>' +
+          '</div>';
+        if (envPinned) {
+          html += '<div class="callout warning settings-note">' + icon('alert') + '<div><strong>环境变量优先：</strong>现在使用的是 <span class="mono">MEMORY_NOTEBOOK_PYTHON</span>。在这里切换只在本次会话生效，下次启动仍会回到环境变量指定的位置。</div></div>';
+        } else if (missing) {
+          html += '<div class="callout warning settings-note">' + icon('alert') + '<div><strong>还没找到 Python 3：</strong>点“自动查找”识别已安装的版本，或点“选择 python.exe”手动指定。选好后会记住，下次不用再选。</div></div>';
+        } else {
+          html += '<div class="settings-note settings-muted">选择或自动查找到的可用 Python 3 会记在应用数据目录，下次启动继续使用。若要清除手动选择，可以点“自动查找”。</div>';
+        }
+        html += '</div>';
+        body.innerHTML = html;
+        var closeBtn = layer.querySelector('[data-settings-close]');
+        if (closeBtn) { closeBtn.disabled = busy; closeBtn.textContent = busy ? '处理中…' : '关闭'; }
+      }
+
+      document.addEventListener('keydown', onKey, true);
+      layer.addEventListener('mousedown', function (e) { if (e.target === layer) finish('close'); });
+      layer.querySelector('[data-settings-close]').addEventListener('click', function () { finish('close'); });
+      body.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-settings-action]');
+        if (!btn || busy || btn.disabled) return;
+        var action = btn.getAttribute('data-settings-action');
+        if (action === 'root') { finish('root'); return; }
+        var method = action === 'choose-python' ? 'python:choose' : 'python:auto';
+        busy = true; busyAction = action; errorText = '';
+        renderBody();
+        focusAction(action);
+        request(method, {}, 0).then(function (res) {
+          if (res && res.cancelled) { busy = false; busyAction = ''; renderBody(); focusAction(action); return; }
+          if (!res || !res.state) throw new Error('切换后没有收到新的环境信息。');
+          applyState(res.state);
+          busy = false; busyAction = ''; errorText = '';
+          renderBody();
+          focusAction(action);
+          if (res.envPinned) {
+            showToast('已切换 Python，本次可用。注意：环境变量 MEMORY_NOTEBOOK_PYTHON 仍优先，下次启动会回到环境变量指定的位置。', { type: 'warning', duration: 9000 });
+          } else if (action === 'auto-python') {
+            showToast('已自动找到 Python，并记住这个位置。');
+          } else {
+            showToast('已切换 Python，并记住这个位置。');
+          }
+        }).catch(function (err) {
+          busy = false; busyAction = '';
+          errorText = (err && err.message) ? err.message : '操作没有成功，请稍后重试。';
+          renderBody();
+          focusAction(action);
+        });
+      });
+      renderBody();
+      setTimeout(function () { var b = layer.querySelector('[data-settings-close]'); if (b) b.focus(); }, 0);
+    }).then(function (reason) { if (reason === 'root') chooseRoot(); });
+  }
+
   function chooseRoot() {
     if (!el.libraryPill || el.libraryPill.disabled) return;
     if (!hasBridge()) { showToast('这个界面需要在“记忆本”桌面程序中打开。', { type: 'error' }); return; }
@@ -1114,14 +1237,16 @@
     var ok = !!h.ok;
     var counts = countsByGroup();
     var html = '<p>记忆库位置：<strong class="mono">' + escapeHtml(data.root) + '</strong></p>' +
+      '<p>应用数据：<span class="mono settings-inline-path">' + escapeHtml(data.dataDir || '当前会话未提供') + '</span></p>' +
+      '<p>Python：<strong class="mono settings-inline-path">' + (data.python ? escapeHtml(data.python) : '未找到') + '</strong>' + (data.python ? ' · ' + escapeHtml(pythonSourceLabel(data.pythonSource)) : '') + '</p>' +
       '<p>正式记忆 <strong>' + data.docs.length + '</strong> 篇：决策 ' + counts.decision + ' · 教训 ' + counts.lesson + ' · 日志 ' + counts.journal + ' · 项目 ' + counts.project + ' · 档案 ' + counts.other + '。收件箱待整理 <strong>' + data.pending.length + '</strong> 条。</p>' +
       '<div class="callout ' + (ok ? 'info' : 'warning') + '">' + icon(ok ? 'shield' : 'alert') + '<div><strong>' + (ok ? '官方 mem.py verify：' : '校验有提醒：') + '</strong>' + escapeHtml(h.summary || (ok ? '校验通过' : '校验未通过')) + '</div></div>' +
       '<pre class="output-pre">' + escapeHtml(h.output || h.summary || '（没有更多输出）') + '</pre>' +
       '<p style="color:var(--muted);font-size:11px">这是只读体检，只运行 <strong>mem.py verify</strong>，不会执行记忆里的 <code>check</code> 命令，也不会改动任何文件。</p>';
-    showInfoDialog({
+    return showInfoDialog({
       kicker: '记忆库体检', title: ok ? '校验通过，记忆库很整齐' : '校验有提醒，请看一眼',
-      html: html, buttonText: '知道了', wide: true
-    });
+      html: html, buttonText: '知道了', secondaryText: data.python ? '' : '去设置', wide: true
+    }).then(function (choice) { if (choice === 'secondary') return showSettingsDialog(); });
   }
 
   /* ------------------------------ compose ------------------------------ */
@@ -1536,6 +1661,7 @@
     el.searchClear.addEventListener('click', function () { clearSearch(); });
     el.refreshBtn.addEventListener('click', function () { refreshState(true); });
     el.libraryPill.addEventListener('click', chooseRoot);
+    el.settingsBtn.addEventListener('click', function () { showSettingsDialog(); });
     el.writeBtn.addEventListener('click', function () { openCompose(); });
     el.sideFoot.addEventListener('click', function (e) {
       if (e.target.closest('#status-btn')) showHealthDialog();
@@ -1647,6 +1773,7 @@
     el.searchInput.maxLength = 120;
     el.searchClear = document.getElementById('search-clear');
     el.refreshBtn = document.getElementById('refresh-btn');
+    el.settingsBtn = document.getElementById('settings-btn');
     el.libraryPill = document.getElementById('library-pill');
     el.libraryPath = document.getElementById('library-path');
     el.healthDot = document.getElementById('health-dot');

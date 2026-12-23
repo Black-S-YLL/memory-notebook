@@ -15,30 +15,49 @@ namespace MemoryNotebook.Core
     /// </summary>
     public class MemoryStore
     {
-        public const string AppVersion = "1.0.1";
+        public const string AppVersion = "1.0.2";
         private readonly string _root;
+        private readonly string _dataDir;
         private readonly string _memDir;
         private readonly string _inboxDir;
         private readonly string _memPy;
         private readonly string _python;
+        private readonly string _pythonSource;
         private readonly MemCli _cli;
 
-        public MemoryStore(string root, string python)
+        public MemoryStore(string root, string python) : this(root, python, null, null)
         {
-            if (string.IsNullOrWhiteSpace(root)) root = ResolveRoot();
+        }
+
+        public MemoryStore(string root, string python, string dataDir, string pythonSource)
+        {
+            _dataDir = string.IsNullOrWhiteSpace(dataDir) ? "" : Path.GetFullPath(dataDir);
+            if (string.IsNullOrWhiteSpace(root)) root = ResolveRoot(_dataDir.Length > 0 ? _dataDir : null);
             _root = Path.GetFullPath(root);
             RootPinnedByEnv = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MEMORY_NOTEBOOK_ROOT"));
             _memDir = Path.Combine(_root, "memory");
             _inboxDir = Path.Combine(_root, "inbox");
             _memPy = Path.Combine(_root, "scripts", "mem.py");
-            _python = string.IsNullOrWhiteSpace(python) ? ResolvePython() : python;
+            if (string.IsNullOrWhiteSpace(python))
+            {
+                PythonPick pick = PythonLocator.Resolve(_dataDir.Length > 0 ? _dataDir : null);
+                _python = pick.Path ?? "";
+                _pythonSource = string.IsNullOrEmpty(_python) ? "none" : (pick.Source ?? "unknown");
+            }
+            else
+            {
+                _python = python.Trim();
+                _pythonSource = string.IsNullOrWhiteSpace(pythonSource) ? "configured" : pythonSource.Trim();
+            }
             if (!string.IsNullOrEmpty(_python) && File.Exists(_python) && File.Exists(_memPy))
                 _cli = new MemCli(_root, _memPy, _python);
         }
 
         public string Root { get { return _root; } }
+        public string DataDir { get { return _dataDir; } }
         public string MemPy { get { return _memPy; } }
         public string Python { get { return _python; } }
+        public string PythonSource { get { return _pythonSource; } }
         public bool RootPinnedByEnv { get; private set; }
 
         public static string ResolveRoot(string dataDir = null)
@@ -70,42 +89,9 @@ namespace MemoryNotebook.Core
             return "human:" + user + "（记忆本）";
         }
 
-        public static string ResolvePython()
+        public static string ResolvePython(string dataDir = null)
         {
-            string env = Environment.GetEnvironmentVariable("MEMORY_NOTEBOOK_PYTHON");
-            if (!string.IsNullOrWhiteSpace(env)) return env.Trim();
-            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            List<string> candidates = new List<string>();
-            string path = Environment.GetEnvironmentVariable("PATH") ?? "";
-            foreach (string dir in path.Split(';'))
-            {
-                if (string.IsNullOrWhiteSpace(dir)) continue;
-                try
-                {
-                    string clean = dir.Trim().Trim('"');
-                    if (clean.IndexOf("WindowsApps", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                    candidates.Add(Path.Combine(clean, "python.exe"));
-                    candidates.Add(Path.Combine(clean, "python3.exe"));
-                    candidates.Add(Path.Combine(clean, "py.exe"));
-                }
-                catch { }
-            }
-            if (!string.IsNullOrWhiteSpace(home))
-            {
-                candidates.Add(Path.Combine(home, @"AppData\Local\Programs\Python\Python313\python.exe"));
-                candidates.Add(Path.Combine(home, @"AppData\Local\Programs\Python\Python312\python.exe"));
-                candidates.Add(Path.Combine(home, @"AppData\Local\Programs\Python\Python311\python.exe"));
-                candidates.Add(Path.Combine(home, @"AppData\Local\Programs\Python\Python310\python.exe"));
-            }
-            candidates.Add(@"C:\Python313\python.exe");
-            candidates.Add(@"C:\Python312\python.exe");
-            candidates.Add(@"C:\Python311\python.exe");
-            candidates.Add(@"C:\Python310\python.exe");
-            foreach (string c in candidates)
-            {
-                if (File.Exists(c)) return c;
-            }
-            return "";
+            return PythonLocator.Resolve(dataDir).Path ?? "";
         }
 
         private static string NowIso()
@@ -269,7 +255,7 @@ namespace MemoryNotebook.Core
                 h.Ok = false;
                 h.ExitCode = -1;
                 h.Summary = File.Exists(_memPy) ? "未找到 Python，无法校验" : "未找到 scripts/mem.py";
-                h.Output = h.Summary + "\r\n可设置 MEMORY_NOTEBOOK_PYTHON 指定 Python 路径。";
+                h.Output = h.Summary + "\r\n请打开右上角“设置”选择 python.exe，或设置环境变量 MEMORY_NOTEBOOK_PYTHON 后重启。";
                 return h;
             }
             try
@@ -348,6 +334,9 @@ namespace MemoryNotebook.Core
             state.GeneratedAt = NowIso();
             state.AppVersion = AppVersion;
             state.RootPinnedByEnv = RootPinnedByEnv;
+            state.DataDir = _dataDir;
+            state.Python = _python;
+            state.PythonSource = _pythonSource;
             state.Docs = docs;
             state.Pending = pending;
             state.Projects = projects;
@@ -361,7 +350,7 @@ namespace MemoryNotebook.Core
             if (_cli == null)
             {
                 if (!File.Exists(_memPy)) throw new NotebookException("找不到官方记忆库脚本：" + _memPy);
-                throw new NotebookException("找不到可用的 Python，无法写入记忆库。\r\n请设置环境变量 MEMORY_NOTEBOOK_PYTHON 指向 python.exe 后重启记忆本。");
+                throw new NotebookException("找不到可用的 Python，无法写入记忆库。\r\n请打开记忆本右上角“设置”选择 python.exe，或设置环境变量 MEMORY_NOTEBOOK_PYTHON 后重启。");
             }
         }
 

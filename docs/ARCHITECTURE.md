@@ -15,7 +15,8 @@ MemoryNotebook.exe
   └─ Core adapter (src/Core)
        ├─ MemoryStore     read vault, validate drafts, health check
        ├─ MemCli          isolated child process for scripts/mem.py
-       ├─ RootPreference  validate, load and atomically save the chosen vault path
+       ├─ RootPreference  validate and atomically save vault + Python preferences
+       ├─ PythonLocator   env / remembered / PATH / registry / tools / standard folders
        └─ Frontmatter     small YAML-like frontmatter reader
 
 wwwroot/
@@ -29,10 +30,33 @@ and keeps the frontend in a sibling `wwwroot` directory.
 The single-file build embeds the managed libraries, the native
 `WebView2Loader.dll`, the icon and four static UI files into one executable.
 On startup it extracts that small runtime into
-`%LOCALAPPDATA%\MemoryNotebook\runtime\<content-hash>\` (or the data directory
-selected by `MEMORY_NOTEBOOK_DATA_DIR`) after checking a content hash. The
-same folder holds WebView2 user data and logs. Nothing is extracted into the
-memory vault.
+`<data-dir>\runtime\<content-hash>\` after checking a content hash. The same
+data directory holds `preferences.json`, `WebView2\` user data and `logs\`.
+Nothing is extracted into the memory vault.
+
+`HostConfig.ResolveDataDir` resolves the data directory in this order:
+`MEMORY_NOTEBOOK_DATA_DIR`; when the executable sits in a folder literally named
+`app`, its sibling `data` folder; otherwise `MemoryNotebook.data` beside the
+executable. For the portable layout `D:\MemoryNotebook\app\MemoryNotebook.exe`,
+this means all app data lives in `D:\MemoryNotebook\data\`. The data
+directory can be redirected as a whole, which keeps the host testable in an
+isolated folder.
+
+## Python discovery and persistence
+
+`PythonLocator` searches for a usable Python 3 interpreter in this order:
+`MEMORY_NOTEBOOK_PYTHON`, remembered path in `preferences.json`, `PATH`,
+Windows registry entries (`PythonCore` under current-user and machine hives,
+including 32-bit views), `D:\tools`, then common install folders. A discovered
+or manually chosen interpreter is validated by running a small version probe
+before use and is then saved atomically to `preferences.json` as `python`
+unless it came from the environment override. The settings dialog displays the
+resolved interpreter and its source label. A manual picker cancel is a no-op;
+an invalid picker result is reported inline and leaves both the active
+interpreter and saved preference unchanged. "Auto find" repeats discovery and
+replaces a remembered manual choice when it succeeds. Vault and Python are
+separate keys in the same preferences document, so updating one never drops
+the other.
 
 ## View and write path
 
@@ -56,8 +80,10 @@ mapped to the local `wwwroot` folder. The page talks to the host through
 
 `HostForm` rejects messages that do not come from the trusted virtual origin,
 are too large, have malformed frames, or use another protocol version. The
-accepted methods are `state:get`, `root:choose`, `note:add` and `inbox:consolidate`. Requests
-are serialized through a gate, and child processes have timeouts.
+accepted methods are:
+`state:get`, `root:choose`, `python:choose`, `python:auto`, `note:add` and
+`inbox:consolidate`. Requests are serialized through a gate, and child
+processes have timeouts.
 
 DevTools and a fixed debugging port are opt-in through environment variables
 for local diagnostics and automated acceptance testing; they are off by
@@ -73,9 +99,10 @@ contains `memory/` and `scripts/mem.py`, and reads its state through the normal
 adapter before calling `RootPreference.Save`. Only then is
 the active store swapped. Cancelling, picking an invalid folder or failing to
 read the candidate leaves both the active store and the saved preference
-untouched. A successful choice is written atomically as `root-preference.json`
-in the app data directory and is reused on the next launch unless the
-environment variable overrides it; the UI warns about that precedence.
+untouched. A successful choice is written atomically to `preferences.json`
+in the app data directory and is reused on the next launch
+unless the environment variable overrides it; the UI warns about that
+precedence.
 
 ## Failure policy
 

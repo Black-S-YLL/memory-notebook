@@ -11,7 +11,10 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const WWWROOT = path.join(ROOT, 'build', 'app', 'wwwroot');
+// Tests default to the in-tree build; CI/packaging can point them at an isolated build output.
+const WWWROOT = process.env.MEMORY_NOTEBOOK_WWWROOT
+  ? path.resolve(process.env.MEMORY_NOTEBOOK_WWWROOT)
+  : path.join(ROOT, 'build', 'app', 'wwwroot');
 // Test output is disposable: keep the browser profile, screenshots and report inside the
 // task's fixed temp directory (never next to the project or in the system temp folder).
 const RUN_TEMP = process.env.MEMORY_NOTEBOOK_RUN_TEMP
@@ -131,8 +134,11 @@ const docs = [
 const fixture = {
   root: 'C:\\demo\\memory-vault',
   memPy: 'C:\\demo\\memory-vault\\scripts\\mem.py',
+  dataDir: 'D:\\MemoryNotebook\\app\\data',
+  python: 'D:\\tools\\Python312\\python.exe',
+  pythonSource: 'remembered',
   generatedAt: NOW,
-  appVersion: '1.0.1',
+  appVersion: '1.0.2',
   rootPinnedByEnv: false,
   docs,
   pending: [
@@ -162,6 +168,7 @@ const mockSource = `(() => {
   const listeners = [];
   const calls = [];
   let rootChoices = [];
+  let pythonChoices = [];
   function localIso(d) {
     d = d || new Date();
     const pad = (n) => String(Math.abs(Math.trunc(n))).padStart(2, '0');
@@ -171,7 +178,8 @@ const mockSource = `(() => {
   const test = window.__mnTest = {
     calls,
     queueRootChoices(list) { rootChoices = (list || []).slice(); },
-    snapshot() { return { pendingCount: state.pending.length, docCount: state.docs.length, pendingTitles: state.pending.map(p => p.title), totalDocs: state.stats.totalDocs, root: state.root, rootPinnedByEnv: !!state.rootPinnedByEnv }; }
+    queuePythonChoices(list) { pythonChoices = (list || []).slice(); },
+    snapshot() { return { pendingCount: state.pending.length, docCount: state.docs.length, pendingTitles: state.pending.map(p => p.title), totalDocs: state.stats.totalDocs, root: state.root, rootPinnedByEnv: !!state.rootPinnedByEnv, dataDir: state.dataDir, python: state.python, pythonSource: state.pythonSource }; }
   };
   function reply(msg) { listeners.slice().forEach(fn => fn({ data: JSON.stringify(msg) })); }
   function handle(req) {
@@ -190,6 +198,17 @@ const mockSource = `(() => {
           state.memPy = choice.root.replace(/[\\\\/]+$/, '') + '\\\\scripts\\\\mem.py';
           state.rootPinnedByEnv = !!choice.pinned;
           reply({ v: 1, id, ok: true, result: { cancelled: false, root: state.root, state: JSON.parse(JSON.stringify(state)) } });
+        }
+      } else if (req.method === 'python:choose' || req.method === 'python:auto') {
+        const choice = pythonChoices.shift();
+        if (!choice || choice.cancel) {
+          reply({ v: 1, id, ok: true, result: { cancelled: true } });
+        } else if (choice.error) {
+          reply({ v: 1, id, ok: false, error: { code: choice.code || 'INVALID_PYTHON', message: choice.error } });
+        } else {
+          state.python = choice.python;
+          state.pythonSource = choice.envPinned || choice.source === 'env' ? 'env' : 'remembered';
+          reply({ v: 1, id, ok: true, result: { cancelled: false, python: state.python, pythonVersion: choice.version || 'Python 3.12.4', envPinned: !!choice.envPinned, state: JSON.parse(JSON.stringify(state)) } });
         }
       } else if (req.method === 'note:add') {
         const d = req.payload && req.payload.draft;
@@ -246,7 +265,7 @@ const mockSource = `(() => {
     postMessage(raw) {
       let req; try { req = JSON.parse(raw); } catch (e) { return; }
       calls.push({ method: req.method, payload: req.payload || {} });
-      const wait = req.method === 'root:choose' ? 220 : (req.method === 'note:add' ? 180 : (req.method === 'inbox:consolidate' ? ((req.payload && req.payload.dryRun) ? 140 : 280) : 0));
+      const wait = req.method === 'root:choose' ? 220 : ((req.method === 'python:choose' || req.method === 'python:auto') ? 200 : (req.method === 'note:add' ? 180 : (req.method === 'inbox:consolidate' ? ((req.payload && req.payload.dryRun) ? 140 : 280) : 0)));
       setTimeout(() => handle(req), wait);
     }
   };
@@ -682,6 +701,8 @@ async function main() {
     await waitFor("!!document.querySelector('.confirm-layer .output-pre') && document.querySelector('#info-dialog-title').textContent === '校验通过，记忆库很整齐'", 'health dialog');
     const body = await $text('.confirm-layer .dialog-body');
     includes(body, 'verify OK', 'verify summary visible');
+    includes(body, '应用数据：D:\\MemoryNotebook\\app\\data', 'health dialog shows portable app data folder');
+    includes(body, 'Python：D:\\tools\\Python312\\python.exe · 已记住', 'health dialog shows Python path and source');
     includes(body, '正式记忆 19 篇', 'doc count in health dialog');
     includes(body, '决策 6 · 教训 4 · 日志 6 · 项目 1 · 档案 2', 'bucket breakdown in health dialog');
     includes(body, '收件箱待整理 0 条', 'pending count in health dialog');
@@ -692,10 +713,84 @@ async function main() {
     await waitFor("!document.querySelector('.confirm-layer')", 'health dialog closes');
   });
 
+  await test('v1.0.2 settings: app data is visible, Python can be picked/cancelled/auto-found, and errors stay in context', async () => {
+    const oldPython = 'D:\\tools\\Python312\\python.exe';
+    const pickedPython = 'E:\\tools\\Python313\\python.exe';
+    await $click('#settings-btn');
+    await waitFor("!!document.querySelector('.settings-dialog') && document.querySelector('#settings-dialog-title').textContent === '设置记忆本'", 'settings dialog opens');
+    let body = await $text('.settings-dialog .settings-body');
+    includes(body, '都放在这个便携目录，跟着程序走', 'settings explains portable app data');
+    includes(body, 'D:\\MemoryNotebook\\app\\data', 'settings shows actual app data folder');
+    includes(body, 'C:\\demo\\memory-vault', 'settings shows remembered vault location');
+    eq(await $text('[data-setting="python"]'), oldPython, 'settings shows automatically remembered Python');
+    eq(await $text('.settings-dialog .chip-ok'), '已记住', 'remembered source is explained in plain language');
+    shots.push(await shot('09b-settings.png'));
+
+    // Picker cancel: no error, no state change.
+    await evalVal('window.__mnTest.queuePythonChoices([{ cancel: true }])');
+    await $click('[data-settings-action="choose-python"]');
+    await waitFor(`(() => { const b = document.querySelector('[data-settings-action="choose-python"]'); return !!(b && b.disabled); })()`, 'manual picker enters busy state');
+    eq(await evalVal("document.querySelector('[data-settings-close]').disabled"), true, 'dialog cannot be dismissed while a picker is open');
+    eq(await $text('[data-settings-close]'), '处理中…', 'busy footer label is explicit');
+    await waitFor("document.querySelector('[data-settings-action=\"choose-python\"]') && !document.querySelector('[data-settings-action=\"choose-python\"]').disabled", 'cancelled picker re-enables actions');
+    eq(await $count('.settings-error'), 0, 'cancelled picker is not an error');
+    eq((await snapshot()).python, oldPython, 'cancelled picker keeps current Python');
+    eq(await $text('[data-settings-close]'), '关闭', 'footer returns to close after cancel');
+
+    // Invalid interpreter: keep the dialog open and explain the failure beside the control.
+    await evalVal("window.__mnTest.queuePythonChoices([{ error: '所选文件不是可用的 Python 3 解释器：需要 Python 3.x。' }])");
+    await $click('[data-settings-action="choose-python"]');
+    await waitFor("!!document.querySelector('.settings-error.role-alert, .settings-error[role=\"alert\"]')", 'validation error appears inline');
+    let errorBody = await $text('.settings-error');
+    includes(errorBody, '这次没有改成功', 'error is framed as a failed change');
+    includes(errorBody, '需要 Python 3.x', 'backend validation reason is shown');
+    eq(await $count('.settings-dialog'), 1, 'settings dialog remains open after failure');
+    eq((await snapshot()).python, oldPython, 'invalid picker attempt keeps current Python');
+    eq(await $text('[data-setting="python"]'), oldPython, 'shown Python path stays on the previous interpreter');
+    shots.push(await shot('09c-settings-error.png'));
+
+    // Valid manual picker: switch, remember, clear error, confirm with toast.
+    await evalVal('window.__mnTest.queuePythonChoices(' + JSON.stringify([{ python: pickedPython, version: 'Python 3.13.1' }]) + ')');
+    await $click('[data-settings-action="choose-python"]');
+    await waitFor('window.__mnTest.snapshot().python === ' + JSON.stringify(pickedPython) + ' && !!document.querySelector(\'.toast:not(.warning)\')', 'manual Python switch succeeds');
+    eq(await $count('.settings-error'), 0, 'successful switch clears the old error');
+    eq(await $text('[data-setting="python"]'), pickedPython, 'settings show the new interpreter');
+    eq(await $text('.settings-dialog .chip-ok'), '已记住', 'manual choice is marked remembered');
+    const manualSnap = await snapshot();
+    eq([manualSnap.python, manualSnap.pythonSource], [pickedPython, 'remembered'], 'mock host reflects remembered manual Python');
+    includes(await $text('.toast:not(.warning)'), '已切换 Python，并记住这个位置', 'manual success toast confirms persistence');
+    shots.push(await shot('09d-settings-updated.png'));
+    await $click('.toast-close');
+    await waitFor("!document.querySelector('.toast')", 'manual switch toast dismissed');
+
+    // Auto discovery: locates the installed Python and stores it as remembered.
+    await evalVal('window.__mnTest.queuePythonChoices(' + JSON.stringify([{ python: oldPython, version: 'Python 3.12.4' }]) + ')');
+    await $click('[data-settings-action="auto-python"]');
+    await waitFor('window.__mnTest.snapshot().python === ' + JSON.stringify(oldPython) + ' && window.__mnTest.snapshot().pythonSource === "remembered" && !!document.querySelector(\'.toast:not(.warning)\')', 'automatic discovery succeeds');
+    eq(await $text('[data-setting="python"]'), oldPython, 'auto discovery updates shown interpreter');
+    eq(await $text('.settings-dialog .chip-ok'), '已记住', 'auto-discovered interpreter is remembered');
+    includes(await $text('.toast:not(.warning)'), '已自动找到 Python，并记住这个位置', 'auto success toast explains no repeated setup');
+    const calls = await testCalls();
+    eq(calls.filter((c) => c.method === 'python:choose').length, 3, 'three manual picker attempts were sent to host');
+    eq(calls.filter((c) => c.method === 'python:auto').length, 1, 'one auto-discovery request was sent to host');
+    await $click('.toast-close');
+    await waitFor("!document.querySelector('.toast')", 'auto switch toast dismissed');
+
+    // The settings entry reuses the real vault picker and closes itself first.
+    const rootCallsBefore = calls.filter((c) => c.method === 'root:choose').length;
+    await evalVal('window.__mnTest.queueRootChoices([{ cancel: true }])');
+    await $click('[data-settings-action="root"]');
+    await waitFor("!document.querySelector('.settings-dialog') && document.querySelector('#library-pill').disabled === false", 'settings hands off to vault picker and returns');
+    const afterRoot = await testCalls();
+    eq(afterRoot.filter((c) => c.method === 'root:choose').length, rootCallsBefore + 1, 'vault action uses the single host picker channel');
+    eq((await snapshot()).root, 'C:\\demo\\memory-vault', 'cancelled vault picker keeps current library');
+  });
+
   await test('v1.0.1 vault switcher: visible entry, cancel, validation failure, remember and env warning', async () => {
     const oldRoot = 'C:\\demo\\memory-vault';
     const newRoot = 'D:\\记忆资料\\主库';
     const pinnedRoot = 'E:\\archive\\vault';
+    const rootCallsBefore = (await testCalls()).filter((c) => c.method === 'root:choose').length;
     includes(await $text('#library-pill .library-switch-text'), '切换', 'visible switch label');
     includes(await evalVal("document.querySelector('#library-pill').title"), '切换记忆库', 'pill tooltip explains switching');
 
@@ -703,7 +798,7 @@ async function main() {
     await $click('#library-pill');
     eq(await evalVal("document.querySelector('#library-pill').disabled"), true, 'switch control disabled while picker is open');
     await waitFor("document.querySelector('#library-pill').disabled === false", 'cancelled picker re-enables the control');
-    eq((await testCalls()).filter((c) => c.method === 'root:choose').length, 1, 'pill click asks the host to choose a folder');
+    eq((await testCalls()).filter((c) => c.method === 'root:choose').length, rootCallsBefore + 1, 'pill click asks the host to choose a folder');
     eq(await $count('.confirm-layer'), 0, 'cancelled picker shows no dialog or health panel');
     eq(await $text('#library-path'), oldRoot, 'cancelled picker keeps current path');
     eq((await snapshot()).root, oldRoot, 'cancelled picker keeps host root');
@@ -736,7 +831,7 @@ async function main() {
     eq(await evalVal("document.querySelector('#search-input').value"), '', 'old vault search cleared');
     eq(await $text('.content-title'), '全部记忆', 'switching vault resets the view to all memories');
     eq((await snapshot()).root, newRoot, 'host state now points at new vault');
-    eq((await testCalls()).filter((c) => c.method === 'root:choose').length, 3, 'one root:choose per picker attempt');
+    eq((await testCalls()).filter((c) => c.method === 'root:choose').length, rootCallsBefore + 3, 'one root:choose per picker attempt');
     shots.push(await shot('13-root-switched.png'));
 
     await evalVal('window.__mnTest.queueRootChoices(' + JSON.stringify([{ root: pinnedRoot, pinned: true }]) + ')');

@@ -44,7 +44,7 @@ function Expect-VaultRejected($name, [string]$path, [string]$code) {
 
 $before = $s.GetState()
 Write-Output ("vault docs=" + $before.Docs.Count + " pending=" + $before.Pending.Count + " health=" + $before.Health.Ok)
-Check 'core version is 1.0.1' ($before.AppVersion -eq '1.0.1')
+Check 'core version is 1.0.2' ($before.AppVersion -eq '1.0.2')
 Check 'health verify passes' ([bool]$before.Health.Ok)
 
 Expect-Rejected 'reject bad type' '{"type":"note","title":"x","text":"y"}'
@@ -167,6 +167,53 @@ try {
 } finally {
     [Environment]::SetEnvironmentVariable('MEMORY_NOTEBOOK_ROOT', $oldRootEnv, 'Process')
 }
+
+# ---- v1.0.2: remembered Python, discovery precedence and state metadata ----
+$pyPrefDir = Join-Path $dataFull ('python-prefs-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+$fakeVendor = Join-Path $pyPrefDir 'vendor'
+[void][IO.Directory]::CreateDirectory($fakeVendor)
+$fakePython = [IO.Path]::GetFullPath((Join-Path $fakeVendor 'python.exe'))
+[IO.File]::WriteAllText($fakePython, 'fake executable marker')
+Check 'missing remembered python loads as null' ($null -eq [MemoryNotebook.Core.RootPreference]::LoadPython($pyPrefDir))
+[MemoryNotebook.Core.RootPreference]::Save($pyPrefDir, $vaultFull)
+[MemoryNotebook.Core.RootPreference]::SavePython($pyPrefDir, $fakePython)
+Check 'remembered python round-trips' ([MemoryNotebook.Core.RootPreference]::LoadPython($pyPrefDir) -eq $fakePython)
+Check 'saving python preserves chosen root' ([MemoryNotebook.Core.RootPreference]::Load($pyPrefDir) -eq $vaultFull)
+$bothPrefs = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $pyPrefDir 'preferences.json') | ConvertFrom-Json
+Check 'preferences store root and python together' ([int]$bothPrefs.version -eq 1 -and $bothPrefs.root -eq $vaultFull -and $bothPrefs.python -eq $fakePython)
+[MemoryNotebook.Core.RootPreference]::Save($pyPrefDir, $secondFull)
+Check 'saving root again preserves remembered python' ([MemoryNotebook.Core.RootPreference]::LoadPython($pyPrefDir) -eq $fakePython -and [MemoryNotebook.Core.RootPreference]::Load($pyPrefDir) -eq $secondFull)
+[MemoryNotebook.Core.RootPreference]::Save($pyPrefDir, $vaultFull)
+$rememberedPick = [MemoryNotebook.Core.PythonLocator]::Resolve($pyPrefDir)
+Check 'remembered python is selected before PATH or registry' ($rememberedPick.Source -eq 'remembered' -and $rememberedPick.Path -eq $fakePython)
+$autoPick = [MemoryNotebook.Core.PythonLocator]::Auto($pyPrefDir)
+Check 'auto discovery ignores remembered manual python' ($autoPick.Source -ne 'remembered' -and $autoPick.Path -ne $fakePython)
+
+$oldPyEnv = [Environment]::GetEnvironmentVariable('MEMORY_NOTEBOOK_PYTHON', 'Process')
+$fakeEnvPython = [IO.Path]::GetFullPath((Join-Path $pyPrefDir 'env-python.exe'))
+[IO.File]::WriteAllText($fakeEnvPython, 'fake env executable marker')
+try {
+    [Environment]::SetEnvironmentVariable('MEMORY_NOTEBOOK_PYTHON', $fakeEnvPython, 'Process')
+    $envPick = [MemoryNotebook.Core.PythonLocator]::Resolve($pyPrefDir)
+    $envAutoPick = [MemoryNotebook.Core.PythonLocator]::Auto($pyPrefDir)
+    Check 'environment python overrides remembered choice' ($envPick.Source -eq 'env' -and $envPick.Path -eq $fakeEnvPython)
+    Check 'environment python also wins during auto discovery' ($envAutoPick.Source -eq 'env' -and $envAutoPick.Path -eq $fakeEnvPython)
+} finally {
+    [Environment]::SetEnvironmentVariable('MEMORY_NOTEBOOK_PYTHON', $oldPyEnv, 'Process')
+}
+
+$missingPrefDir = Join-Path $dataFull ('missing-python-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+$missingPython = [IO.Path]::GetFullPath((Join-Path $missingPrefDir 'gone\python.exe'))
+[MemoryNotebook.Core.RootPreference]::SavePython($missingPrefDir, $missingPython)
+$afterMissing = [MemoryNotebook.Core.PythonLocator]::Resolve($missingPrefDir)
+Check 'missing remembered python is skipped safely' ($afterMissing.Path -ne $missingPython -and $afterMissing.Source -ne 'remembered')
+
+[MemoryNotebook.Core.RootPreference]::ClearPython($pyPrefDir)
+Check 'clearing python preserves remembered root' ($null -eq [MemoryNotebook.Core.RootPreference]::LoadPython($pyPrefDir) -and [MemoryNotebook.Core.RootPreference]::Load($pyPrefDir) -eq $vaultFull -and -not (Test-Path -LiteralPath ((Join-Path $pyPrefDir 'preferences.json') + '.tmp')))
+
+$stateStore = New-Object MemoryNotebook.Core.MemoryStore($Root, $Python, $dataFull, 'configured')
+$stateWithSettings = $stateStore.GetState()
+Check 'state exposes app data and python settings' ($stateWithSettings.AppVersion -eq '1.0.2' -and $stateWithSettings.DataDir -eq $dataFull -and $stateWithSettings.Python -eq $Python -and $stateWithSettings.PythonSource -eq 'configured')
 
 if ($failures.Count -gt 0) { Write-Output ("RESULT FAIL count=" + $failures.Count); exit 1 }
 Write-Output 'RESULT PASS'

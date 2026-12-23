@@ -6,7 +6,7 @@
 
 ![记忆本主界面（合成演示数据）](docs/preview-public.png)
 
-> 当前版本 v1.0.1 · Windows x64 · MIT License。单文件构建约 1.87 MiB，界面使用原生 HTML/CSS/JS，无前端框架、无 CDN、无遥测。
+> 当前版本 v1.0.2 · Windows x64 · MIT License。单文件构建约 1.90 MiB，界面使用原生 HTML/CSS/JS，无前端框架、无 CDN、无遥测。
 
 ## 它能做什么
 
@@ -17,10 +17,13 @@
 - **先预览再入库**：收件箱里点「整理入库」，先展示 `mem.py consolidate --dry-run` 的真实输出，确认后才执行并重新读取正式记忆。
 - **只读体检**：左上角记忆库徽标运行只读的 `mem.py verify`，展示校验结果。
 - **换个记忆库**：点右上角记忆库位置 →「切换」，选同时含有 `memory/` 和 `scripts/mem.py` 的文件夹；校验和试读通过后才记住新位置并切换，下次启动仍然生效。
+- **设置一眼看清**：右上角齿轮打开「设置记忆本」，直接看到应用数据目录、正在读写的记忆库、当前 Python 路径及来源；记忆库和 Python 都能在这里切换。
+- **Python 自动找到并记住**：依次从 `MEMORY_NOTEBOOK_PYTHON`、上次记住的位置、`PATH`、Windows 注册表、`D:\tools` 和常见安装目录寻找 Python 3；首次找到后写入应用自己的偏好文件，下次启动不用重选。也可以在设置里手动选择 `python.exe`，或点「自动查找」重新探测；选择取消、文件无效时会留在设置里说明原因，不破坏当前可用环境。
+- **便携目录**：应用偏好、日志、WebView2 缓存、单文件运行资源都在应用数据目录，不放进记忆库；数据目录可用 `MEMORY_NOTEBOOK_DATA_DIR` 指定，便于整体搬移或备份。
 
 ## 下载与启动
 
-前往 [Releases](../../releases/latest) 下载 `MemoryNotebook-1.0.1-win-x64.exe`。它是单个可执行文件，放到任意目录即可，不需要安装器。
+前往 [Releases](../../releases/latest) 下载 `MemoryNotebook-1.0.2-win-x64.exe`。它是单个可执行文件，放到任意目录即可，不需要安装器。
 
 运行前提：
 
@@ -35,16 +38,16 @@
 $env:MEMORY_NOTEBOOK_ROOT   = 'D:\my-vault'
 $env:MEMORY_NOTEBOOK_PYTHON = 'C:\Python312\python.exe'
 $env:MEMORY_NOTEBOOK_AUTHOR = 'human:your-name'
-.\MemoryNotebook-1.0.1-win-x64.exe
+.\MemoryNotebook-1.0.2-win-x64.exe
 ```
 
-- `MEMORY_NOTEBOOK_PYTHON` 未设置时，会依次在 `PATH` 和常见 Python 安装目录里寻找 `python.exe`、`python3.exe`、`py.exe`；也可以直接设置该变量。
+- `MEMORY_NOTEBOOK_PYTHON` 未设置时，会按「记住的位置 → `PATH` → Windows 注册表 → `D:\tools` → 常见安装目录」寻找可用的 Python 3，找到后记住；也可以直接设置该变量（环境变量优先，设置界面会提示）。
 - `MEMORY_NOTEBOOK_AUTHOR` 未设置时，来源写为 `human:<Windows 用户名>（记忆本）`。
-- 单文件启动时会把 WebView2 加载器和界面资源按内容哈希解包到 `%LOCALAPPDATA%\MemoryNotebook\runtime\`，只占几 MB（WebView2 缓存另计），不会写进记忆库。
+- `MEMORY_NOTEBOOK_DATA_DIR` 未设置时，应用数据默认跟着程序目录走：程序放在 `D:\MemoryNotebook\app\` 时数据在同级目录 `D:\MemoryNotebook\data\`；程序放在普通文件夹时使用该文件夹下的 `MemoryNotebook.data\`。偏好写到 `preferences.json`，日志在 `logs\host.log`，WebView2 缓存在 `WebView2\`，单文件运行资源在 `runtime\<内容哈希>\`，都不会写进记忆库。
 
 ### 在界面里切换记忆库位置
 
-右上角显示当前记忆库路径，点它再点「切换」，选择有效的记忆库文件夹。程序先校验目录、试读新库，成功后才把位置写入 `%LOCALAPPDATA%\MemoryNotebook\root-preference.json`（原子替换）并切换到新库；取消、选错或读取失败时保留原位置，不改动任何记忆文件。切换后库是否健康仍以左下角的 `mem.py verify` 结果为准。
+右上角显示当前记忆库路径，点它再点「切换」，选择有效的记忆库文件夹。程序先校验目录、试读新库，成功后才把位置写入应用数据目录的 `preferences.json`（原子替换，和记住的 Python 路径互不覆盖）并切换到新库；取消、选错或读取失败时保留原位置，不改动任何记忆文件。切换后库是否健康仍以左下角的 `mem.py verify` 结果为准。
 
 `MEMORY_NOTEBOOK_ROOT` 始终优先级最高：如果启动时设置了它，在界面里切换只会临时生效，下次启动仍会回到环境变量指定的位置，界面会明确提示。希望新选的位置长期生效时，启动前不要设置该环境变量。
 
@@ -89,6 +92,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests/backend-smoke.ps1 `
 ```powershell
 $env:MEMORY_NOTEBOOK_RUN_TEMP = "C:\path\to\ui-artifacts"
 $env:MEMORY_NOTEBOOK_EDGE = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+# 可选：指向独立构建输出，不覆盖项目内的 build/app
+$env:MEMORY_NOTEBOOK_WWWROOT = "D:\path\to\build\app\wwwroot"
 node tests/ui-smoke.mjs
 ```
 

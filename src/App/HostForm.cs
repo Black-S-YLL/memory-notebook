@@ -1,7 +1,9 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -32,7 +34,7 @@ namespace MemoryNotebook.App
         public HostForm(HostConfig config)
         {
             _config = config;
-            _store = new MemoryStore(config.Root, config.Python);
+            _store = new MemoryStore(config.Root, config.Python, config.DataDir, config.PythonSource);
             _json = new JsonSerializerSettings();
             _json.ContractResolver = new CamelCasePropertyNamesContractResolver();
 
@@ -94,6 +96,76 @@ namespace MemoryNotebook.App
                 if (!string.IsNullOrWhiteSpace(currentRoot) && Directory.Exists(currentRoot))
                     dialog.SelectedPath = currentRoot;
                 return dialog.ShowDialog(this) == DialogResult.OK ? dialog.SelectedPath : null;
+            }
+        }
+
+        private string ShowPythonPicker(string currentPython)
+        {
+            if (InvokeRequired)
+                return (string)Invoke(new Func<string>(() => ShowPythonPicker(currentPython)));
+            using (OpenFileDialog dialog = new OpenFileDialog())
+            {
+                dialog.Title = "选择 Python 3 解释器";
+                dialog.Filter = "Python 解释器 (python.exe;python3.exe;py.exe)|python.exe;python3.exe;py.exe|可执行文件 (*.exe)|*.exe";
+                dialog.CheckFileExists = true;
+                dialog.Multiselect = false;
+                dialog.RestoreDirectory = true;
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(currentPython) && File.Exists(currentPython))
+                    {
+                        dialog.InitialDirectory = Path.GetDirectoryName(currentPython);
+                        dialog.FileName = Path.GetFileName(currentPython);
+                    }
+                }
+                catch { }
+                return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileName : null;
+            }
+        }
+
+        /// <summary>Rejects arbitrary executables and returns a short Python 3 version string.</summary>
+        private static string ValidatePythonInterpreter(string rawPath)
+        {
+            string path;
+            try { path = Path.GetFullPath((rawPath ?? "").Trim().Trim('"')); }
+            catch (Exception) { throw new NotebookException("INVALID_PYTHON", "这个路径没法识别，请重新选择 python.exe。"); }
+            if (!File.Exists(path))
+                throw new NotebookException("INVALID_PYTHON", "选中的 Python 文件不存在：" + path);
+            string name = Path.GetFileName(path).ToLowerInvariant();
+            if (name != "python.exe" && name != "python3.exe" && name != "py.exe")
+                throw new NotebookException("INVALID_PYTHON", "请选择 python.exe、python3.exe 或 py.exe，而不是其他程序。");
+            ProcessStartInfo psi = new ProcessStartInfo();
+            psi.FileName = path;
+            psi.Arguments = "--version";
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            try
+            {
+                using (Process p = Process.Start(psi))
+                {
+                    if (p == null) throw new NotebookException("INVALID_PYTHON", "无法启动这个 Python，请重新选择。");
+                    Task<string> stdout = p.StandardOutput.ReadToEndAsync();
+                    Task<string> stderr = p.StandardError.ReadToEndAsync();
+                    if (!p.WaitForExit(5000))
+                    {
+                        try { p.Kill(); } catch { }
+                        throw new NotebookException("INVALID_PYTHON", "检查 Python 超时了，请确认它是可用的 Python 3。");
+                    }
+                    string combined = ((stdout.Result ?? "") + "\n" + (stderr.Result ?? "")).Trim();
+                    if (p.ExitCode != 0 || !Regex.IsMatch(combined, @"Python\s+3\."))
+                        throw new NotebookException("INVALID_PYTHON", "这个程序不是可用的 Python 3，请重新选择 python.exe。");
+                    Match match = Regex.Match(combined, @"Python\s+3\.[0-9][^\r\n]*");
+                    string version = match.Success ? match.Value.Trim() : "Python 3";
+                    if (version.Length > 80) version = version.Substring(0, 80);
+                    return version;
+                }
+            }
+            catch (NotebookException) { throw; }
+            catch (Exception)
+            {
+                throw new NotebookException("INVALID_PYTHON", "无法运行这个 Python，请重新选择可用的 python.exe。");
             }
         }
 
@@ -327,7 +399,7 @@ namespace MemoryNotebook.App
                                 break;
                             }
                             string newRoot = RootPreference.Validate(selected);
-                            MemoryStore candidate = new MemoryStore(newRoot, _config.Python);
+                            MemoryStore candidate = new MemoryStore(newRoot, _config.Python, _config.DataDir, _config.PythonSource);
                             StateDto newState = await Task.Run(() => candidate.GetState());
                             if (_closing || IsDisposed) return;
                             RootPreference.Save(_config.DataDir, newRoot);
@@ -336,6 +408,54 @@ namespace MemoryNotebook.App
                             Text = "记忆本 · " + VaultTitle(newRoot);
                             HostLog.Write("root-switched");
                             SendOk(id, new { cancelled = false, root = newRoot, state = newState });
+                            break;
+                        }
+                    case "python:choose":
+                        {
+                            if (_config.HideWindow)
+                                throw new NotebookException("HOST_UNAVAILABLE", "当前窗口不可用，暂时不能选择 Python 解释器。");
+                            string selected = ShowPythonPicker(_store.Python);
+                            if (_closing || IsDisposed) return;
+                            if (string.IsNullOrEmpty(selected))
+                            {
+                                SendOk(id, new { cancelled = true });
+                                break;
+                            }
+                            string full = Path.GetFullPath(selected.Trim());
+                            string version = await Task.Run(() => ValidatePythonInterpreter(full));
+                            if (_closing || IsDisposed) return;
+                            bool envPinned = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MEMORY_NOTEBOOK_PYTHON"));
+                            MemoryStore pythonCandidate = new MemoryStore(_store.Root, full, _config.DataDir, envPinned ? "env" : "remembered");
+                            StateDto pythonState = await Task.Run(() => pythonCandidate.GetState());
+                            if (_closing || IsDisposed) return;
+                            if (!envPinned) RootPreference.SavePython(_config.DataDir, full);
+                            _store = pythonCandidate;
+                            _config.Python = full;
+                            _config.PythonSource = pythonCandidate.PythonSource;
+                            HostLog.Write("python-switched source=" + pythonCandidate.PythonSource);
+                            SendOk(id, new { cancelled = false, python = full, pythonVersion = version, envPinned = envPinned, state = pythonState });
+                            break;
+                        }
+                    case "python:auto":
+                        {
+                            if (_config.HideWindow)
+                                throw new NotebookException("HOST_UNAVAILABLE", "当前窗口不可用，暂时不能自动查找 Python 解释器。");
+                            PythonPick pick = PythonLocator.Auto(_config.DataDir);
+                            if (string.IsNullOrWhiteSpace(pick.Path))
+                                throw new NotebookException("PYTHON_NOT_FOUND", "没有自动找到可用的 Python 3。请点“选择 python.exe”手动指定。");
+                            string full = Path.GetFullPath(pick.Path.Trim());
+                            string version = await Task.Run(() => ValidatePythonInterpreter(full));
+                            if (_closing || IsDisposed) return;
+                            bool envPinned = pick.Source == "env";
+                            MemoryStore autoCandidate = new MemoryStore(_store.Root, full, _config.DataDir, envPinned ? "env" : "remembered");
+                            StateDto autoState = await Task.Run(() => autoCandidate.GetState());
+                            if (_closing || IsDisposed) return;
+                            if (!envPinned) RootPreference.SavePython(_config.DataDir, full);
+                            _store = autoCandidate;
+                            _config.Python = full;
+                            _config.PythonSource = autoCandidate.PythonSource;
+                            HostLog.Write("python-auto source=" + pick.Source + " saved=" + (!envPinned ? "true" : "false"));
+                            SendOk(id, new { cancelled = false, python = full, pythonVersion = version, envPinned = envPinned, state = autoState });
                             break;
                         }
                     case "note:add":
