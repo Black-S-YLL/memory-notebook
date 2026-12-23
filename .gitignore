@@ -1,0 +1,17 @@
+# Build outputs
+build/
+dist/
+*.exe
+*.pdb
+
+# Test artifacts and local runtime data
+tests/.artifacts/
+*.log
+
+# Editor / OS noise
+.vs/
+.idea/
+.vscode/
+*.user
+Thumbs.db
+.DS_Store

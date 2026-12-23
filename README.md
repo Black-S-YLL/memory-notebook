@@ -1,0 +1,108 @@
+# 记忆本 · Memory Notebook
+
+一扇专门用来**看懂、翻找和写下记忆**的本地桌面记事本。
+
+它不把 Markdown 直接丢给你编辑，而是把记忆库摊开成三栏：左边是结构地图，中间是记忆卡片，右边是正文或阅读指南。正式记忆只读；新想法先写进收件箱，整理前先看官方 `dry-run` 预览，再由你确认入库。
+
+![记忆本主界面（合成演示数据）](docs/preview-public.png)
+
+> 当前版本 v1.0.0 · Windows x64 · MIT License。单文件构建约 1.87 MiB，界面使用原生 HTML/CSS/JS，无前端框架、无 CDN、无遥测。
+
+## 它能做什么
+
+- **一眼看懂结构**：左侧按决策、教训、日志、项目笔记、库档案分组，再按主题或年月展开；顶部「记忆地图」直接给出数量与分布。
+- **找得到内容**：按标题、正文、标签或主题搜索；`Ctrl + K` 聚焦搜索，`N` 写新记忆，`Esc` 清空搜索或关闭弹窗。
+- **放心读**：卡片点开后在右侧显示渲染后的正文、来源、标签、主题、项目、日期、把握程度和到期待复核提醒。正式记忆没有编辑框，界面不会绕过 `mem.py` 的校验、索引与历史记录。
+- **轻松写**：选类型（决策 / 教训 / 日志）、填标题正文，可选主题、项目、标签和把握程度，保存进收件箱。
+- **先预览再入库**：收件箱里点「整理入库」，先展示 `mem.py consolidate --dry-run` 的真实输出，确认后才执行并重新读取正式记忆。
+- **只读体检**：左上角记忆库徽标运行只读的 `mem.py verify`，展示校验结果。
+
+## 下载与启动
+
+前往 [Releases](../../releases/latest) 下载 `MemoryNotebook-1.0.0-win-x64.exe`。它是单个可执行文件，放到任意目录即可，不需要安装器。
+
+运行前提：
+
+- Windows 10/11 x64；
+- .NET Framework 4.8（Windows 10/11 通常自带）；
+- Microsoft Edge WebView2 Runtime（Win11 通常已自带）；
+- 写笔记和运行体检需要 Python 3（读取界面本身不调用 Python）。
+
+记忆本默认读取「文档」目录下的 `MemoryVault`。记忆库在其他位置时，启动前设置环境变量：
+
+```powershell
+$env:MEMORY_NOTEBOOK_ROOT   = 'D:\my-vault'
+$env:MEMORY_NOTEBOOK_PYTHON = 'C:\Python312\python.exe'
+$env:MEMORY_NOTEBOOK_AUTHOR = 'human:your-name'
+.\MemoryNotebook-1.0.0-win-x64.exe
+```
+
+- `MEMORY_NOTEBOOK_PYTHON` 未设置时，会依次在 `PATH` 和常见 Python 安装目录里寻找 `python.exe`、`python3.exe`、`py.exe`；也可以直接设置该变量。
+- `MEMORY_NOTEBOOK_AUTHOR` 未设置时，来源写为 `human:<Windows 用户名>（记忆本）`。
+- 单文件启动时会把 WebView2 加载器和界面资源按内容哈希解包到 `%LOCALAPPDATA%\MemoryNotebook\runtime\`，只占几 MB（WebView2 缓存另计），不会写进记忆库。
+
+### 接入你自己的记忆库
+
+记忆本是记忆库的前端宿主，不附带 `mem.py` 引擎。它要求目标目录里已有 `memory/` 和 `scripts/mem.py`，并且该 CLI 支持 `verify`、`add --stdin-json`、`consolidate --dry-run`、`consolidate`。目录约定、frontmatter 字段与调用契约见 [docs/MEMORY-FORMAT.md](docs/MEMORY-FORMAT.md)。
+
+## 安全与边界
+
+- **正式库只读**：浏览、搜索、复制正文都不写记忆文件。
+- **写入只走官方通道**：保存草稿调用 `mem.py add`，整理调用 `mem.py consolidate`；界面不直接拼写正式 Markdown。
+- **整理没有全局回滚**：上游 CLI 中途失败可能已有部分落盘，因此确认屏会明确告知，并在确认前只调用 `--dry-run`。
+- **草稿和正式记忆分开**：保存成功只代表进了收件箱。
+- **本地优先**：应用不发起外部网络请求，不上传记忆；WebView2 进程只加载本地虚拟域名 `https://memorynotebook.local`。
+- **一处已知边界**：若上游 `mem.py` 用「日期 + 主题」生成 uid，同日同主题跨类型可能出现 uid 冲突。界面会在体检里如实显示失败，不会掩盖。
+
+## 从源码构建
+
+仓库不需要 npm、NuGet 还原或 .NET SDK，只需要 Windows 自带的 .NET Framework 4.8 C# 编译器；第三方 DLL 与许可证已随仓库提供。
+
+```powershell
+# 常规构建 -> build/app/
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1
+
+# 单文件构建 -> build/single/MemoryNotebook.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -SingleFile
+```
+
+单文件版完整内嵌了托管库、原生 loader、图标与静态前端；唯一的系统外部依赖是 WebView2 Evergreen Runtime。
+
+## 测试
+
+后端冒烟测试只应指向记忆库的**一次性临时副本**，脚本会真实调用 `add` 与 `consolidate`：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/backend-smoke.ps1 `
+  -Root "C:\path\to\disposable-vault-copy" -Python "C:\Python312\python.exe"
+```
+
+前端无头验收使用协议忠实的本地 mock，不接触真实记忆库；它需要 Node.js 24 和本机 Edge：
+
+```powershell
+$env:MEMORY_NOTEBOOK_RUN_TEMP = "C:\path\to\ui-artifacts"
+$env:MEMORY_NOTEBOOK_EDGE = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+node tests/ui-smoke.mjs
+```
+
+测试输出、浏览器 profile 与截图全部写入 `MEMORY_NOTEBOOK_RUN_TEMP`，不会写进仓库。
+
+## 目录
+
+| 路径 | 内容 |
+| --- | --- |
+| [src/Core](src/Core) | C# 记忆库适配：扫描 Markdown、解析 frontmatter、校验草稿、调用 `mem.py` |
+| [src/App](src/App) | WinForms 宿主：窗口、单文件引导、WebView2 虚拟域名与消息桥 |
+| [wwwroot](wwwroot) | 原生三栏界面：HTML / CSS / JavaScript |
+| [scripts/build.ps1](scripts/build.ps1) | 常规构建与 `-SingleFile` 离线构建 |
+| [tests](tests) | 后端冒烟测试与无头 UI 验收（脚本内为合成演示数据） |
+| [lib](lib) | 随仓库分发的 Newtonsoft.Json 与 WebView2 SDK |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 宿主、消息边界、单文件资源与失败策略 |
+| [docs/MEMORY-FORMAT.md](docs/MEMORY-FORMAT.md) | 记忆库目录、frontmatter 与 CLI 契约 |
+| [licenses](licenses) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | 第三方许可证与上游归属 |
+
+## 许可证与致谢
+
+本项目自有代码以 [MIT License](LICENSE) 开源。WinForms / WebView2 宿主骨架与应用清单改编自 ZERO VAULT（Copyright © 2026 ZERO VAULT contributors，MIT），其许可证保留在 [licenses/zero-vault-LICENSE.txt](licenses/zero-vault-LICENSE.txt)。Newtonsoft.Json 与 Microsoft Edge WebView2 SDK 的许可证同样保留在 `licenses/`，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+欢迎提 Issue 和 PR。反馈问题时请不要粘贴真实记忆内容、个人路径或任何凭据。
